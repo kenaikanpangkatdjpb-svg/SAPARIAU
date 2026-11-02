@@ -290,44 +290,46 @@ export default function MobileHomeView({
         </div>
       </div>
 
-      {/* 3. ATTENDANCE CLOCK IN / OUT CARD */}
-      <div className="px-5 mt-2">
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm">
-          <div className="grid grid-cols-2 gap-4">
-            
-            {/* Absen Masuk Column */}
-            <div className="flex flex-col items-center text-center">
-              <span className="text-xs text-slate-500 font-medium">Absen Masuk</span>
-              <span className="font-bold text-lg text-slate-900 tracking-tight font-mono my-1.5">
-                {checkInDisplay}
-              </span>
-              <button
-                onClick={() => onOpenAbsenModal('masuk')}
-                className="w-full py-2.5 px-3 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>Clock In</span>
-              </button>
-            </div>
+      {/* 3. ATTENDANCE CLOCK IN / OUT CARD (Hanya untuk Pegawai PPNPN, Hapus/Sembunyikan untuk Admin) */}
+      {!isAdmin && (
+        <div className="px-5 mt-2">
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm">
+            <div className="grid grid-cols-2 gap-4">
+              
+              {/* Absen Masuk Column */}
+              <div className="flex flex-col items-center text-center">
+                <span className="text-xs text-slate-500 font-medium">Absen Masuk</span>
+                <span className="font-bold text-lg text-slate-900 tracking-tight font-mono my-1.5">
+                  {checkInDisplay}
+                </span>
+                <button
+                  onClick={() => onOpenAbsenModal('masuk')}
+                  className="w-full py-2.5 px-3 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Clock In</span>
+                </button>
+              </div>
 
-            {/* Absen Keluar Column */}
-            <div className="flex flex-col items-center text-center">
-              <span className="text-xs text-slate-500 font-medium">Absen Keluar</span>
-              <span className="font-bold text-lg text-slate-900 tracking-tight font-mono my-1.5">
-                {checkOutDisplay}
-              </span>
-              <button
-                onClick={() => onOpenAbsenModal('pulang')}
-                className="w-full py-2.5 px-3 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>Clock Out</span>
-              </button>
-            </div>
+              {/* Absen Keluar Column */}
+              <div className="flex flex-col items-center text-center">
+                <span className="text-xs text-slate-500 font-medium">Absen Keluar</span>
+                <span className="font-bold text-lg text-slate-900 tracking-tight font-mono my-1.5">
+                  {checkOutDisplay}
+                </span>
+                <button
+                  onClick={() => onOpenAbsenModal('pulang')}
+                  className="w-full py-2.5 px-3 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Clock Out</span>
+                </button>
+              </div>
 
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* 4. MENU APLIKASI (Sama Persis dengan Mode Lebar / Desktop Sidebar) */}
       <div className="px-4 mt-6">

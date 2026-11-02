@@ -430,16 +430,23 @@ const DEFAULT_SETTINGS: OfficeSettings = {
   securityShiftMalamOut: "06:00"
 };
 
-// Helper to generate simulated realistic attendance for any month
+// Helper to generate simulated realistic attendance for past historical dates
 const generateSimulatedAttendance = (year: number, month: number, maxDay: number): Attendance[] => {
   const list: Attendance[] = [];
   const employees = DEFAULT_EMPLOYEES;
   const monthStr = month < 10 ? `0${month}` : `${month}`;
 
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
   for (let d = 1; d <= maxDay; d++) {
     const dayStr = d < 10 ? `0${d}` : `${d}`;
     const date = `${year}-${monthStr}-${dayStr}`;
     
+    // CRITICAL: NEVER generate simulated attendance for today or future dates!
+    // Today's attendance must strictly be created only when the employee actually performs Clock In or Clock Out.
+    if (date >= todayStr) continue;
+
     // Skip weekends for simulation (Saturday: 6, Sunday: 0)
     const dateObj = new Date(date);
     const dayOfWeek = dateObj.getDay();
@@ -478,7 +485,7 @@ const generateSimulatedAttendance = (year: number, month: number, maxDay: number
   return list;
 };
 
-// Seed attendance for current month (bulan berjalan) and June 2026 to ensure graphs and dashboards are active
+// Seed attendance for historical June 2026 data and past days only (NEVER today)
 const seedAttendance = (): Attendance[] => {
   const now = new Date();
   const currentYear = now.getFullYear();
@@ -488,10 +495,12 @@ const seedAttendance = (): Attendance[] => {
   // 1. Seed historical June 2026 data
   const juneList = generateSimulatedAttendance(2026, 6, 24);
 
-  // 2. Seed current running month data up to today
+  // 2. Seed past days of current running month (strictly d < currentDay, NEVER today)
   let currentMonthList: Attendance[] = [];
   if (currentYear !== 2026 || currentMonth !== 6) {
-    currentMonthList = generateSimulatedAttendance(currentYear, currentMonth, Math.max(1, currentDay));
+    if (currentDay > 1) {
+      currentMonthList = generateSimulatedAttendance(currentYear, currentMonth, currentDay - 1);
+    }
   }
 
   return [...juneList, ...currentMonthList];
@@ -842,14 +851,25 @@ export const getStoredData = () => {
   // Sanitize attendance to remove non-PPNPN and legacy removed dummy employees
   parsedAttendance = parsedAttendance.filter(a => !isNonPpnpn(a.employeeId, a.employeeName) && !LEGACY_REMOVED_IDS.includes((a.employeeId || '').trim().toLowerCase()));
 
-  // Ensure current running month (bulan berjalan) has attendance records
+  // Ensure current running month (bulan berjalan) has past attendance records (NEVER today)
   const now = new Date();
   const curYear = now.getFullYear();
   const curMonth = now.getMonth() + 1;
   const curMonthPrefix = `${curYear}-${curMonth < 10 ? `0${curMonth}` : curMonth}`;
+  const todayStr = `${curMonthPrefix}-${now.getDate() < 10 ? `0${now.getDate()}` : now.getDate()}`;
+
+  // Purge any fake simulated today records from local cache
+  parsedAttendance = parsedAttendance.filter(a => {
+    if (a.date === todayStr && a.checkInPhoto && a.checkInPhoto.includes('unsplash')) {
+      return false;
+    }
+    return true;
+  });
 
   if (!isResetAttendance && !parsedAttendance.some(att => att.date && att.date.startsWith(curMonthPrefix))) {
-    const curMonthAtt = generateSimulatedAttendance(curYear, curMonth, Math.max(1, now.getDate()));
+    const curMonthAtt = now.getDate() > 1 
+      ? generateSimulatedAttendance(curYear, curMonth, now.getDate() - 1) 
+      : [];
     parsedAttendance = [...parsedAttendance, ...curMonthAtt].filter(a => !isNonPpnpn(a.employeeId, a.employeeName));
     safeSetLocalStorageItem(KEYS.ATTENDANCE, parsedAttendance);
   }

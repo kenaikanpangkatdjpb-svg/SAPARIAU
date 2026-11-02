@@ -268,7 +268,8 @@ export default function RekapMatrixView({ employees, attendance, leaves }: Rekap
       };
     }
 
-    if (!att) {
+    // If no record exists or employee hasn't clocked in or out yet, do NOT mark as present!
+    if (!att || (!att.checkIn && !att.checkOut)) {
       // Dynamic Alpa Check based on current system date
       const today = new Date();
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());

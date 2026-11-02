@@ -377,15 +377,15 @@ export default function App() {
               map.set(k, a);
             }
           });
-          // Preserve today's optimistic clock-in or clock-out if not yet reflected in snapshot
+          // Preserve today's real optimistic clock-in or clock-out if not yet reflected in snapshot
           const today = new Date().toISOString().split('T')[0];
-          prev.filter(a => a.date === today && !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
+          prev.filter(a => a.date === today && !isNonPpnpn(a.employeeId, a.employeeName) && (a.checkIn || a.checkOut) && !a.checkInPhoto?.includes('unsplash')).forEach(a => {
             const k = getKey(a);
             if (!map.has(k)) {
               map.set(k, a);
             }
           });
-          const merged = Array.from(map.values()).filter(a => !isNonPpnpn(a.employeeId, a.employeeName));
+          const merged = Array.from(map.values()).filter(a => !isNonPpnpn(a.employeeId, a.employeeName) && !(a.date === today && a.checkInPhoto?.includes('unsplash')));
           safeSetLocalStorageItem('ppnpn_attendance', merged);
           return merged;
         });
@@ -1111,13 +1111,13 @@ export default function App() {
         };
         updatedAttendance[matchedIdx] = recordToSave;
       } else {
-        // 3. Create a guaranteed record for targetDate with checkOut
+        // 3. Create a record for targetDate with checkOut (leave checkIn null if employee did not clock in)
         recordToSave = {
           id: `att_${currentUser.id.toLowerCase()}_${targetDate}`,
           employeeId: currentUser.id.toLowerCase(),
           employeeName: currentUser.name,
           date: targetDate,
-          checkIn: '07:38',
+          checkIn: null,
           checkOut: attendanceData.checkOut!,
           checkInPhoto: null,
           checkOutPhoto: attendanceData.checkOutPhoto || null,
@@ -1125,7 +1125,7 @@ export default function App() {
           checkOutLocation: attendanceData.checkOutLocation || null,
           checkInAddress: null,
           checkOutAddress: attendanceData.checkOutAddress || null,
-          checkInStatus: 'Tepat Waktu',
+          checkInStatus: null,
           checkOutStatus: 'Tepat Waktu' as const,
           shift: attendanceData.shift
         };

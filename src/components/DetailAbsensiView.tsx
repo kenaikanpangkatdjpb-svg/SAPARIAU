@@ -50,7 +50,7 @@ export default function DetailAbsensiView({ user, employees, attendance, onReset
   }, [employees, selectedEmpId, user]);
 
   const employeeAttendance = useMemo(() => {
-    let list = attendance;
+    let list = attendance.filter(att => !!(att.checkIn || att.checkOut));
     if (selectedEmpId === 'all') {
       list = list.filter(att => 
         employees.some(e => 

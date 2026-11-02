@@ -309,7 +309,7 @@ export default function DashboardView({
   }, [leaves]);
 
   const todayAttendanceList = useMemo(() => {
-    return attendance.filter(a => a.date === todayDateStr);
+    return attendance.filter(a => a.date === todayDateStr && (a.checkIn || a.checkOut));
   }, [attendance, todayDateStr]);
 
   const onTimePercentage = useMemo(() => {
@@ -793,7 +793,7 @@ export default function DashboardView({
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-bold text-slate-700 truncate">{att.employeeName}</span>
                       <span className="text-[10px] font-mono font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100">
-                        {att.checkIn}
+                        {att.checkIn ? att.checkIn : (att.checkOut ? `Out: ${att.checkOut}` : '-')}
                       </span>
                     </div>
                     
