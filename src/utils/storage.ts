@@ -1115,7 +1115,7 @@ function doPost(e) {
       
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
-        fileUrl: file.getUrl()
+        fileUrl: 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w400'
       })).setMimeType(ContentService.MimeType.JSON);
     }
     

@@ -1040,6 +1040,9 @@ export const flushPendingAttendanceQueue = async (): Promise<{ flushed: number; 
 };
 
 export const upsertAttendanceToFirebase = async (att: Attendance, throwOnError = false): Promise<boolean> => {
+  if (quotaExceededState) {
+    return false;
+  }
   const cleanEmpId = normalizeEmployeeId(att.employeeId);
   const docId = att.id ? att.id.trim() : buildAttendanceDocId(cleanEmpId, att.date);
   try {
@@ -1389,6 +1392,7 @@ export const subscribeToEmployeesFromFirebase = (
 };
 
 export const getDeletedEmployeesFromFirebase = async (): Promise<string[]> => {
+  if (quotaExceededState) return [];
   try {
     const delDocRef = doc(db, 'ppnpn_settings', 'deleted_records');
     const delSnap = await getDoc(delDocRef);
@@ -1397,12 +1401,14 @@ export const getDeletedEmployeesFromFirebase = async (): Promise<string[]> => {
     }
     return [];
   } catch (err) {
+    if (isQuotaError(err)) setFirebaseQuotaExceeded(true);
     console.warn("Notice reading deleted employee IDs from Firebase:", err);
     return [];
   }
 };
 
 export const unmarkEmployeeAsDeletedInFirebase = async (id: string, name?: string): Promise<boolean> => {
+  if (quotaExceededState) return false;
   try {
     const cleanId = (id || '').trim();
     if (!cleanId) return false;
@@ -1613,6 +1619,12 @@ export const saveBackupSnapshotToFirebase = async (
   pkg: any,
   note: string = "Snapshot Cloud Manual"
 ): Promise<{ success: boolean; id?: string; error?: string }> => {
+  if (quotaExceededState) {
+    return {
+      success: false,
+      error: 'Kuota harian Firebase Firestore sedang tercapai. Gunakan ekspor file JSON lokal.'
+    };
+  }
   try {
     const id = `snapshot_${Date.now()}`;
     // Strip heavy inline base64 photos from cloud backup snapshots to stay compact and well under Firestore's 1MB limit
@@ -1640,12 +1652,14 @@ export const saveBackupSnapshotToFirebase = async (
     await setDoc(doc(db, 'ppnpn_backups', id), payload);
     return { success: true, id };
   } catch (err: any) {
-    console.error("Gagal menyimpan snapshot ke Firebase:", err);
+    if (isQuotaError(err)) setFirebaseQuotaExceeded(true);
+    console.warn("Gagal menyimpan snapshot ke Firebase:", err?.message || err);
     return { success: false, error: err?.message || String(err) };
   }
 };
 
 export const getBackupSnapshotsFromFirebase = async (): Promise<CloudSnapshotMeta[]> => {
+  if (quotaExceededState) return [];
   try {
     const snap = await getDocs(query(collection(db, 'ppnpn_backups'), limit(10)));
     if (snap.empty) return [];
@@ -1662,16 +1676,19 @@ export const getBackupSnapshotsFromFirebase = async (): Promise<CloudSnapshotMet
     });
     return list.sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
   } catch (err) {
+    if (isQuotaError(err)) setFirebaseQuotaExceeded(true);
     console.warn("Gagal mengambil daftar snapshot dari Firebase:", err);
     return [];
   }
 };
 
 export const deleteBackupSnapshotFromFirebase = async (id: string): Promise<boolean> => {
+  if (quotaExceededState) return false;
   try {
     await deleteDoc(doc(db, 'ppnpn_backups', id));
     return true;
   } catch (err) {
+    if (isQuotaError(err)) setFirebaseQuotaExceeded(true);
     console.warn("Gagal menghapus snapshot dari Firebase:", err);
     return false;
   }

@@ -103,7 +103,9 @@ export default function Header({
 
         <div className="flex flex-col min-w-0">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <h1 className="text-xs sm:text-sm lg:text-base font-bold text-slate-800 tracking-tight truncate max-w-[170px] xs:max-w-xs sm:max-w-md">
+            <h1 className={`text-xs sm:text-sm lg:text-base font-bold text-slate-800 tracking-tight truncate ${
+              isMobileMode ? 'max-w-[210px]' : 'max-w-[170px] sm:max-w-md'
+            }`}>
               Hai, <span className="font-extrabold text-slate-900">{user.name}</span>
             </h1>
             {user.role !== 'admin' && (
@@ -166,10 +168,10 @@ export default function Header({
           </button>
         )}
 
-        <div className="hidden md:flex items-center gap-2 text-slate-600 text-xs font-medium">
-          <span className="text-slate-500">{dateStr || "Loading..."}</span>
+        <div className={`${isMobileMode ? 'hidden' : 'hidden md:flex'} items-center gap-2 text-slate-600 text-xs font-medium shrink-0`}>
+          <span className="text-slate-500 whitespace-nowrap">{dateStr || "Loading..."}</span>
           {timeStr && (
-            <span className="bg-[#F1F5F9] border border-slate-200 text-slate-800 px-2.5 py-1 text-xs font-bold rounded-lg shadow-2xs font-mono">
+            <span className="bg-[#F1F5F9] border border-slate-200 text-slate-800 px-2.5 py-1 text-xs font-bold rounded-lg shadow-2xs font-mono whitespace-nowrap">
               {timeStr}
             </span>
           )}

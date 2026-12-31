@@ -1487,28 +1487,30 @@ export default function App() {
   const renderEvaluationView = (title: string, icon: any, desc: string, points: string[]) => {
     const Icon = icon;
     return (
-      <div className="bg-[#161618] p-6 sm:p-8 rounded-none border border-white/10 max-w-2xl mx-auto text-center space-y-5">
-        <div className="w-16 h-16 bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20 rounded-none flex items-center justify-center mx-auto">
+      <div className="bg-white p-5 sm:p-8 rounded-2xl border border-slate-200 shadow-xs max-w-2xl mx-auto text-center space-y-5">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 border border-blue-100 rounded-2xl flex items-center justify-center mx-auto">
           <Icon className="w-8 h-8" />
         </div>
         <div className="space-y-1.5">
-          <h3 className="text-xl font-serif italic text-[#F4F4F5] tracking-wide">{title}</h3>
-          <p className="text-xs text-[#71717A] font-sans uppercase tracking-[0.15em]">— Kementerian Keuangan Republik Indonesia —</p>
+          <h3 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">{title}</h3>
+          <p className="text-[11px] text-slate-500 font-semibold uppercase tracking-wider">— Kementerian Keuangan Republik Indonesia —</p>
         </div>
-        <p className="text-xs text-[#A1A1AA] max-w-md mx-auto leading-relaxed">
+        <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
           {desc}
         </p>
-        <div className="bg-[#0F0F11] border border-white/5 rounded-none p-5 text-left text-xs text-[#E4E4E7] space-y-2.5 max-w-md mx-auto">
-          <p className="font-bold text-[#F4F4F5] flex items-center gap-1.5 uppercase tracking-wide text-[10px]">
-            <Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />
+        <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 sm:p-5 text-left text-xs text-slate-700 space-y-3 max-w-md mx-auto">
+          <p className="font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wide text-[11px]">
+            <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
             Metrik Evaluasi Tim PPNPN:
           </p>
-          {points.map((p, i) => (
-            <li key={i} className="list-none flex items-start gap-2">
-              <span className="w-4 h-4 rounded-none bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-[#D4AF37] font-bold flex items-center justify-center text-[9px] shrink-0 mt-0.5">{i+1}</span>
-              <span className="text-[#A1A1AA]">{p}</span>
-            </li>
-          ))}
+          <ul className="space-y-2.5">
+            {points.map((p, i) => (
+              <li key={i} className="flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-md bg-blue-600 text-white font-bold flex items-center justify-center text-[10px] shrink-0 mt-0.5">{i+1}</span>
+                <span className="text-slate-700 leading-snug">{p}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
     );
@@ -1935,7 +1937,7 @@ export default function App() {
   return (
     <div className={`min-h-screen font-sans antialiased text-slate-800 ${
       viewMode === 'mobile' 
-        ? 'bg-white sm:bg-slate-900 flex flex-col items-center justify-start overflow-x-hidden selection:bg-blue-100' 
+        ? 'bg-white sm:bg-slate-100 flex flex-col items-center justify-start overflow-x-hidden selection:bg-blue-100' 
         : 'flex h-screen bg-slate-50 overflow-hidden'
     }`}>
       
@@ -2059,7 +2061,7 @@ export default function App() {
         {/* COMPONENT ROUTER PANEL */}
         <main className={`flex-1 ${
           viewMode === 'mobile' 
-            ? (activeView === 'dashboard' || activeView === 'home' ? 'p-0 bg-white overflow-y-auto' : 'p-3.5 pb-24 bg-slate-50 overflow-y-auto')
+            ? (activeView === 'dashboard' || activeView === 'home' ? 'p-0 pb-24 bg-white overflow-y-auto' : 'p-3.5 pb-28 bg-slate-50 overflow-y-auto')
             : 'overflow-y-auto p-3.5 sm:p-5 md:p-6 lg:p-8 pb-24 lg:pb-8 bg-slate-50'
         }`}>
           <div className={viewMode === 'mobile' ? 'w-full' : 'max-w-7xl mx-auto'}>
