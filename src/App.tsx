@@ -200,7 +200,7 @@ export default function App() {
   }, [toast]);
 
   // Initialize data on load and keep synchronized in realtime with Cloud Firestore
-  const loadAllData = useCallback(async (forceRefresh: boolean = false) => {
+  const loadAllData = useCallback(async (forceRefresh: boolean = false, includeTransactional: boolean = true) => {
     // 1. Immediately load local storage to ensure instant offline-first rendering
     const data = getStoredData();
     setEmployees(data.employees);
@@ -231,8 +231,52 @@ export default function App() {
 
     setIsSyncingSupabase(true);
     try {
-      // Sync non-subscribed modules using TTL cache on boot (force only on explicit reconnect)
-      // Note: Employees, Deleted Records, and Attendance are handled entirely by live onSnapshot listeners
+      // Lightweight settings read (1 doc, 15-min TTL cache)
+      const dbSettings = await getSettingsFromSupabase(forceRefresh);
+      if (dbSettings) {
+        setSettings(dbSettings);
+        safeSetLocalStorageItem('ppnpn_settings', dbSettings);
+      }
+
+      // Lightweight employees cache refresh (~18 small docs, 15-min TTL cache)
+      const dbEmps = await getEmployeesFromSupabase(forceRefresh);
+      if (dbEmps && dbEmps.length > 0) {
+        rawRemoteEmployeesRef.current = dbEmps;
+        const cleanDbEmps = dbEmps.filter(e => !isNonPpnpn(e.id, e.name) && !isEmployeeDeleted(e.id, e.name));
+        setEmployees(() => {
+          const empMap = new Map<string, Employee>();
+          const isReset = typeof localStorage !== 'undefined' && localStorage.getItem('app_is_reset') === 'true';
+          if (!isReset) {
+            DEFAULT_EMPLOYEES.forEach(def => {
+              const id = (def.id || '').trim().toLowerCase();
+              if (id && !isNonPpnpn(def.id, def.name)) {
+                empMap.set(id, def);
+              }
+            });
+          }
+          cleanDbEmps.forEach(emp => {
+            const id = (emp.id || '').trim().toLowerCase();
+            if (id && !isNonPpnpn(emp.id, emp.name) && !isEmployeeDeleted(emp.id, emp.name)) {
+              empMap.set(id, { ...(empMap.get(id) || {}), ...emp });
+            }
+          });
+          pendingEmployeesRef.current.forEach((pendingEmp, id) => {
+            if (!isEmployeeDeleted(pendingEmp.id, pendingEmp.name)) {
+              empMap.set(id, { ...(empMap.get(id) || {}), ...pendingEmp });
+            }
+          });
+          const merged = Array.from(empMap.values());
+          safeSetLocalStorageItem('ppnpn_employees', merged);
+          return merged;
+        });
+      }
+
+      // Skip heavier transactional collections until the user signs in
+      if (!includeTransactional) {
+        return;
+      }
+
+      // Sync non-subscribed modules using 15-min TTL cache on boot (force only on explicit reconnect)
       const rawDbLeaves = await getLeavesFromSupabase(forceRefresh);
       if (rawDbLeaves && rawDbLeaves.length > 0) {
         const dbLeaves = rawDbLeaves.filter(l => !isNonPpnpn(l.employeeId, l.employeeName));
@@ -245,12 +289,6 @@ export default function App() {
         const dbLogs = rawDbLogs.filter(l => !isNonPpnpn(l.employeeId, l.employeeName));
         setLogbooks(dbLogs);
         safeSetLocalStorageItem('ppnpn_logbooks', dbLogs);
-      }
-
-      const dbSettings = await getSettingsFromSupabase(forceRefresh);
-      if (dbSettings) {
-        setSettings(dbSettings);
-        safeSetLocalStorageItem('ppnpn_settings', dbSettings);
       }
 
       const dbOvertime = await getOvertimeFromSupabase(forceRefresh);
@@ -284,7 +322,7 @@ export default function App() {
       if (isConnected) {
         showToast("Berhasil terhubung ke database cloud Firebase Firestore! Status kini ONLINE.", "success", "Database Online");
         setListenerKey(k => k + 1); // Triggers clean re-subscription
-        loadAllData(true).catch(err => console.warn("Background loadAllData notice:", err));
+        loadAllData(true, Boolean(currentUser)).catch(err => console.warn("Background loadAllData notice:", err));
       } else {
         const err = getLastSupabaseError();
         showToast(`Status Database: Offline. ${err || 'Batas kuota masih tercapai'}. Tetap berjalan dengan data lokal.`, "error", "Database Offline");
@@ -294,16 +332,19 @@ export default function App() {
     } finally {
       setIsSyncingSupabase(false);
     }
-  }, [loadAllData, showToast]);
+  }, [currentUser, loadAllData, showToast]);
 
+  // Boot effect: run once for instant local load, single connection check, and offline queue recovery
   useEffect(() => {
-    loadAllData(false);
+    loadAllData(false, false);
 
     if (!isSupabaseQuotaExceeded()) {
       testFirestoreConnection().then(ok => {
         if (!ok && isSupabaseQuotaExceeded()) {
           setIsQuotaExceeded(true);
           setSupabaseConnected(false);
+        } else if (ok) {
+          setSupabaseConnected(true);
         }
       }).catch(() => {});
 
@@ -323,66 +364,45 @@ export default function App() {
       }).catch(() => {});
     };
     window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loadAllData, showToast]);
 
-    // 1. Subscribe to deleted records (single source of truth for deleted employee IDs)
-    const unsubDel = subscribeToDeletedEmployeesFromSupabase((deletedIds, isFromCache) => {
-      if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
-      setSupabaseConnected(!isSupabaseQuotaExceeded());
-      setDeletedEmployeeIds(deletedIds || []);
+  // Authenticated realtime sync effect: never open heavy attendance/employee listeners on LoginScreen
+  const activeUserId = currentUser ? normalizeEmployeeId(currentUser.id) : '';
+  const activeUserRole = currentUser?.role || '';
 
-      // Immediately filter current employees state (or latest remote snapshot) without re-fetching any collection
-      setEmployees(prev => {
-        const sourceList = rawRemoteEmployeesRef.current && rawRemoteEmployeesRef.current.length > 0
-          ? rawRemoteEmployeesRef.current
-          : prev;
-        const empMap = new Map<string, Employee>();
-        const isReset = typeof localStorage !== 'undefined' && localStorage.getItem('app_is_reset') === 'true';
-        if (!isReset) {
-          DEFAULT_EMPLOYEES.forEach(def => {
-            const id = (def.id || '').trim().toLowerCase();
-            if (id && !isNonPpnpn(def.id, def.name)) {
-              empMap.set(id, def);
-            }
-          });
-        }
-        sourceList.forEach(emp => {
-          const id = (emp.id || '').trim().toLowerCase();
-          if (id && !isNonPpnpn(emp.id, emp.name) && !isEmployeeDeleted(emp.id, emp.name)) {
-            empMap.set(id, { ...(empMap.get(id) || {}), ...emp });
-          }
-        });
-        pendingEmployeesRef.current.forEach((pendingEmp, id) => {
-          if (!isEmployeeDeleted(pendingEmp.id, pendingEmp.name)) {
-            empMap.set(id, { ...(empMap.get(id) || {}), ...pendingEmp });
-          }
-        });
-        const filtered = Array.from(empMap.values());
-        safeSetLocalStorageItem('ppnpn_employees', filtered);
-        return filtered;
-      });
-    }, (err) => {
-      if (isQuotaError(err)) {
-        setIsQuotaExceeded(true);
-        setSupabaseConnected(false);
-      }
-    });
+  useEffect(() => {
+    if (!activeUserId) {
+      return;
+    }
 
-    // 2. Subscribe to employees (single source of truth for employee data)
-    const unsubEmp = subscribeToEmployeesFromSupabase((dbEmps, isFromCache) => {
-      if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
-      const quotaNow = isSupabaseQuotaExceeded();
-      setSupabaseConnected(!quotaNow);
-      if (!isFromCache && !quotaNow) {
-        setIsQuotaExceeded(false);
-      }
+    const isAdminUser = activeUserRole === 'admin';
+    // Load cached leaves/logbooks/overtime once user logs in (uses 15-min TTL cache)
+    loadAllData(false, true);
 
-      if (dbEmps) {
-        rawRemoteEmployeesRef.current = dbEmps;
-        const cleanDbEmps = dbEmps.filter(e => !isNonPpnpn(e.id, e.name) && !isEmployeeDeleted(e.id, e.name));
-        setEmployees(() => {
+    if (isSupabaseQuotaExceeded()) {
+      setIsQuotaExceeded(true);
+      setSupabaseConnected(false);
+      return;
+    }
+
+    let unsubDel: (() => void) | undefined;
+    let unsubEmp: (() => void) | undefined;
+
+    if (isAdminUser) {
+      // 1. Admin only: subscribe to deleted records (single source of truth for deleted employee IDs)
+      unsubDel = subscribeToDeletedEmployeesFromSupabase((deletedIds, isFromCache) => {
+        if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
+        setSupabaseConnected(!isSupabaseQuotaExceeded());
+        setDeletedEmployeeIds(deletedIds || []);
+
+        setEmployees(prev => {
+          const sourceList = rawRemoteEmployeesRef.current && rawRemoteEmployeesRef.current.length > 0
+            ? rawRemoteEmployeesRef.current
+            : prev;
           const empMap = new Map<string, Employee>();
-
-          // Baseline: all 12 official PPNPN + 4 admin accounts are always guaranteed present
           const isReset = typeof localStorage !== 'undefined' && localStorage.getItem('app_is_reset') === 'true';
           if (!isReset) {
             DEFAULT_EMPLOYEES.forEach(def => {
@@ -392,38 +412,83 @@ export default function App() {
               }
             });
           }
-
-          // Authoritative Firestore database records merged cleanly on top
-          cleanDbEmps.forEach(emp => {
+          sourceList.forEach(emp => {
             const id = (emp.id || '').trim().toLowerCase();
             if (id && !isNonPpnpn(emp.id, emp.name) && !isEmployeeDeleted(emp.id, emp.name)) {
               empMap.set(id, { ...(empMap.get(id) || {}), ...emp });
             }
           });
-
-          // Preserve any newly added or edited employees in this session so snapshots never overwrite them with stale cache
           pendingEmployeesRef.current.forEach((pendingEmp, id) => {
             if (!isEmployeeDeleted(pendingEmp.id, pendingEmp.name)) {
-              const existing = empMap.get(id);
-              if (!existing || (pendingEmp.updatedAt && (!existing.updatedAt || pendingEmp.updatedAt >= existing.updatedAt))) {
-                empMap.set(id, { ...(empMap.get(id) || {}), ...pendingEmp });
-              }
+              empMap.set(id, { ...(empMap.get(id) || {}), ...pendingEmp });
             }
           });
-
-          const merged = Array.from(empMap.values());
-          safeSetLocalStorageItem('ppnpn_employees', merged);
-          return merged;
+          const filtered = Array.from(empMap.values());
+          safeSetLocalStorageItem('ppnpn_employees', filtered);
+          return filtered;
         });
-      }
-    }, (err) => {
-      if (isQuotaError(err)) {
-        setIsQuotaExceeded(true);
-        setSupabaseConnected(false);
-      }
-    });
+      }, (err) => {
+        if (isQuotaError(err)) {
+          setIsQuotaExceeded(true);
+          setSupabaseConnected(false);
+        }
+      });
 
-    // 3. Subscribe to attendance (single source of truth for live attendance records)
+      // 2. Admin only: subscribe to employees live (non-admins rely on 15-min cached employee list)
+      unsubEmp = subscribeToEmployeesFromSupabase((dbEmps, isFromCache) => {
+        if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
+        const quotaNow = isSupabaseQuotaExceeded();
+        setSupabaseConnected(!quotaNow);
+        if (!isFromCache && !quotaNow) {
+          setIsQuotaExceeded(false);
+        }
+
+        if (dbEmps) {
+          rawRemoteEmployeesRef.current = dbEmps;
+          const cleanDbEmps = dbEmps.filter(e => !isNonPpnpn(e.id, e.name) && !isEmployeeDeleted(e.id, e.name));
+          setEmployees(() => {
+            const empMap = new Map<string, Employee>();
+
+            const isReset = typeof localStorage !== 'undefined' && localStorage.getItem('app_is_reset') === 'true';
+            if (!isReset) {
+              DEFAULT_EMPLOYEES.forEach(def => {
+                const id = (def.id || '').trim().toLowerCase();
+                if (id && !isNonPpnpn(def.id, def.name)) {
+                  empMap.set(id, def);
+                }
+              });
+            }
+
+            cleanDbEmps.forEach(emp => {
+              const id = (emp.id || '').trim().toLowerCase();
+              if (id && !isNonPpnpn(emp.id, emp.name) && !isEmployeeDeleted(emp.id, emp.name)) {
+                empMap.set(id, { ...(empMap.get(id) || {}), ...emp });
+              }
+            });
+
+            pendingEmployeesRef.current.forEach((pendingEmp, id) => {
+              if (!isEmployeeDeleted(pendingEmp.id, pendingEmp.name)) {
+                const existing = empMap.get(id);
+                if (!existing || (pendingEmp.updatedAt && (!existing.updatedAt || pendingEmp.updatedAt >= existing.updatedAt))) {
+                  empMap.set(id, { ...(empMap.get(id) || {}), ...pendingEmp });
+                }
+              }
+            });
+
+            const merged = Array.from(empMap.values());
+            safeSetLocalStorageItem('ppnpn_employees', merged);
+            return merged;
+          });
+        }
+      }, (err) => {
+        if (isQuotaError(err)) {
+          setIsQuotaExceeded(true);
+          setSupabaseConnected(false);
+        }
+      });
+    }
+
+    // 3. Attendance listener: admins get the 90-day live window; PPNPN employees only subscribe to their OWN records
     const unsubAtt = subscribeToAttendanceFromSupabase((dbAtt, isFromCache) => {
       if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
       setSupabaseConnected(!isSupabaseQuotaExceeded());
@@ -442,13 +507,16 @@ export default function App() {
           cutoffDateObj.setDate(cutoffDateObj.getDate() - 90);
           const cutoffStr = getLocalDateStr(cutoffDateObj);
 
-          // Keep older cached records outside the 90-day live sync window so history remains intact locally
-          prev.filter(a => a.date && a.date < cutoffStr && !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
-            const k = getKey(a);
-            if (a.employeeId && a.date) map.set(k, a);
+          // Keep older cached records (and other employees' cached records for non-admin sessions) intact locally
+          prev.filter(a => {
+            if (!a.employeeId || !a.date || isNonPpnpn(a.employeeId, a.employeeName)) return false;
+            if (!isAdminUser && normalizeEmployeeId(a.employeeId) !== activeUserId) return true;
+            return a.date < cutoffStr;
+          }).forEach(a => {
+            map.set(getKey(a), a);
           });
 
-          // Firestore database is the authoritative source of truth for the recent 90-day window
+          // Firestore database is the authoritative source of truth for the active scope
           dbAtt.filter(a => !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
             const k = getKey(a);
             const prevItem = prevMap.get(k);
@@ -495,17 +563,16 @@ export default function App() {
         setIsQuotaExceeded(true);
         setSupabaseConnected(false);
       }
-    });
+    }, isAdminUser ? undefined : { employeeId: activeUserId });
 
     return () => {
-      window.removeEventListener('online', handleOnline);
       try {
         if (typeof unsubAtt === 'function') unsubAtt();
         if (typeof unsubEmp === 'function') unsubEmp();
         if (typeof unsubDel === 'function') unsubDel();
       } catch {}
     };
-  }, [loadAllData, listenerKey]);
+  }, [activeUserId, activeUserRole, loadAllData, listenerKey]);
 
   // Synchronize currentUser with the latest employee record from employees list
   useEffect(() => {

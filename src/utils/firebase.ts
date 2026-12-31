@@ -1272,20 +1272,31 @@ export const upsertOvertimeToFirebase = async (rec: any, throwOnError = false): 
   }
 };
 
+export interface AttendanceSubscriptionOptions {
+  employeeId?: string;
+  windowDays?: number;
+}
+
 export const subscribeToAttendanceFromFirebase = (
   callback: (records: Attendance[], isFromCache: boolean) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  options?: AttendanceSubscriptionOptions
 ) => {
   if (quotaExceededState) {
     return () => {};
   }
   let innerUnsub: (() => void) | null = null;
   let cancelled = false;
+  const scopedEmpId = options?.employeeId ? normalizeEmployeeId(options.employeeId) : '';
+  const windowDays = options?.windowDays ?? ATTENDANCE_LIVE_WINDOW_DAYS;
 
-  const attachListener = (useDateFilter: boolean) => {
-    const q = useDateFilter
-      ? query(collection(db, 'ppnpn_attendance'), where('date', '>=', getRecentDateCutoffStr()))
-      : collection(db, 'ppnpn_attendance');
+  const attachListener = (useFilter: boolean) => {
+    const cutoff = getRecentDateCutoffStr(windowDays);
+    const q = scopedEmpId
+      ? query(collection(db, 'ppnpn_attendance'), where('employee_id', '==', scopedEmpId))
+      : useFilter
+        ? query(collection(db, 'ppnpn_attendance'), where('date', '>=', cutoff))
+        : collection(db, 'ppnpn_attendance');
     innerUnsub = onSnapshot(q, (snap) => {
       const isFromCache = snap.metadata.fromCache;
       if (!isFromCache) {
@@ -1294,15 +1305,19 @@ export const subscribeToAttendanceFromFirebase = (
       if (!snap.empty) {
         const list = snap.docs
           .map(doc => mapAttendanceFromDb({ id: doc.id, ...doc.data() }))
-          .filter(att => !isNonPpnpn(att.employeeId, att.employeeName));
-        setLocalCache('ppnpn_attendance', stripInlinePhotosForCache(list));
-        markCacheFetched('attendance');
+          .filter(att => !isNonPpnpn(att.employeeId, att.employeeName))
+          .filter(att => !scopedEmpId || !att.date || att.date >= cutoff);
+        // Only overwrite the shared local cache when receiving the full admin window
+        if (!scopedEmpId) {
+          setLocalCache('ppnpn_attendance', stripInlinePhotosForCache(list));
+          markCacheFetched('attendance');
+        }
         callback(list, isFromCache);
       } else {
         callback([], isFromCache);
       }
     }, (error) => {
-      if (useDateFilter && isMissingIndexError(error) && !cancelled) {
+      if (!scopedEmpId && useFilter && isMissingIndexError(error) && !cancelled) {
         try { innerUnsub?.(); } catch {}
         attachListener(false);
         return;
