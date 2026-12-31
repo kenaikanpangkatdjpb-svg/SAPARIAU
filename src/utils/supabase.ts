@@ -9,6 +9,15 @@ import {
   getOvertimeFromFirebase,
   upsertEmployeeToFirebase,
   upsertAttendanceToFirebase,
+  saveAttendanceEventToFirebase,
+  getAttendanceDocFromFirebase,
+  flushPendingAttendanceQueue,
+  getPendingAttendanceCount,
+  testFirestoreConnection,
+  FIRESTORE_CONSOLE_UPGRADE_URL,
+  normalizeEmployeeId,
+  buildAttendanceDocId,
+  type AttendanceSaveResult,
   deleteAttendanceFromFirebase,
   upsertLeaveToFirebase,
   deleteLeaveFromFirebase,
@@ -98,6 +107,17 @@ export const getOvertimeFromSupabase = getOvertimeFromFirebase;
 
 export const upsertEmployeeToSupabase = upsertEmployeeToFirebase;
 export const upsertAttendanceToSupabase = upsertAttendanceToFirebase;
+export const saveAttendanceEventToSupabase = saveAttendanceEventToFirebase;
+export const getAttendanceDocFromSupabase = getAttendanceDocFromFirebase;
+export {
+  flushPendingAttendanceQueue,
+  getPendingAttendanceCount,
+  testFirestoreConnection,
+  FIRESTORE_CONSOLE_UPGRADE_URL,
+  normalizeEmployeeId,
+  buildAttendanceDocId,
+  type AttendanceSaveResult
+};
 export const deleteAttendanceFromSupabase = deleteAttendanceFromFirebase;
 export const upsertLeaveToSupabase = upsertLeaveToFirebase;
 export const deleteLeaveFromSupabase = deleteLeaveFromFirebase;

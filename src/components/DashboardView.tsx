@@ -90,9 +90,10 @@ export default function DashboardView({
   }, []);
 
   if (!isAdmin) {
+    const normalizedUserId = (user.id || '').trim().toLowerCase();
     const todayAttendance = propTodayAttendance !== undefined 
       ? propTodayAttendance 
-      : (attendance.find(att => att.employeeId === user.id && att.date === todayDateStr) || null);
+      : (attendance.find(att => (att.employeeId || '').trim().toLowerCase() === normalizedUserId && att.date === todayDateStr) || null);
     
     return (
       <div id="employee-dashboard-view" className="space-y-6">

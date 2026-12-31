@@ -28,10 +28,11 @@ export interface Attendance {
   checkOutLocation: { lat: number; lng: number } | null;
   checkInAddress: string | null;
   checkOutAddress: string | null;
-  checkInStatus: 'Tepat Waktu' | 'Terlambat' | 'Alpa' | 'Izin' | 'Cuti';
+  checkInStatus: 'Tepat Waktu' | 'Terlambat' | 'Alpa' | 'Izin' | 'Cuti' | null;
   checkOutStatus: 'Pulang Cepat' | 'Tepat Waktu' | 'Lembur' | null;
   logbookNotes?: string;
   shift?: 'pagi' | 'malam' | 'Fleksibel' | string;
+  updatedAt?: string;
 }
 
 export interface LeaveRequest {

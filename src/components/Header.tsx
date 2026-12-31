@@ -82,25 +82,24 @@ export default function Header({
     >
       {/* Left side: Back to Dashboard or Hamburger Toggle Button */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-        {isSubViewOnMobile && onNavigateToView ? (
+        {isSubViewOnMobile && onNavigateToView && (
           <button
             onClick={() => onNavigateToView('dashboard')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-blue-600 hover:bg-blue-50 font-bold text-xs active:scale-95 transition-all cursor-pointer"
+            className={`${isMobileMode ? 'flex' : 'flex lg:hidden'} items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-blue-600 hover:bg-blue-50 font-bold text-xs active:scale-95 transition-all cursor-pointer shrink-0`}
             title="Kembali ke Beranda"
           >
             <ChevronLeft className="w-5 h-5 stroke-[2.5]" />
             <span className="inline">Beranda</span>
           </button>
-        ) : (
-          <button
-            onClick={onToggleSidebar}
-            aria-label="Sembunyikan atau Tampilkan Menu"
-            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all flex items-center justify-center shrink-0 cursor-pointer"
-            title="Sembunyikan/Tampilkan Menu"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
         )}
+        <button
+          onClick={onToggleSidebar}
+          aria-label="Sembunyikan atau Tampilkan Menu"
+          className={`${isSubViewOnMobile ? (isMobileMode ? 'hidden' : 'hidden lg:flex') : 'flex'} min-h-[40px] min-w-[40px] rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all items-center justify-center shrink-0 cursor-pointer`}
+          title="Sembunyikan/Tampilkan Menu"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
 
         <div className="flex flex-col min-w-0">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -146,22 +145,22 @@ export default function Header({
         {onToggleMobileMode && (
           <button
             onClick={onToggleMobileMode}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+            className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer shrink-0 ${
               isMobileMode
                 ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
-            title={isMobileMode ? 'Beralih ke Tampilan Desktop Penuh' : 'Pratinjau Tampilan Handphone Modern Sesuai Gambar'}
+            title={isMobileMode ? 'Beralih ke Tampilan Desktop Penuh' : 'Pratinjau Tampilan Handphone'}
           >
             {isMobileMode ? (
               <>
                 <Monitor className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Mode Desktop</span>
+                <span>Mode Desktop</span>
               </>
             ) : (
               <>
                 <Smartphone className="w-3.5 h-3.5 text-blue-600" />
-                <span className="hidden sm:inline">Tampilan HP</span>
+                <span>Tampilan HP</span>
               </>
             )}
           </button>

@@ -50,21 +50,29 @@ export default function DetailAbsensiView({ user, employees, attendance, onReset
   }, [employees, selectedEmpId, user]);
 
   const employeeAttendance = useMemo(() => {
+    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
     let list = attendance.filter(att => !!(att.checkIn || att.checkOut));
     if (selectedEmpId === 'all') {
-      list = list.filter(att => 
-        employees.some(e => 
-          (e.id.toLowerCase() === att.employeeId?.toLowerCase() || 
-           (e.name && att.employeeName && att.employeeName.toLowerCase().includes(e.name.toLowerCase()))) && 
-          e.role !== 'admin'
-        ) || att.employeeName
-      );
+      list = list.filter(att => {
+        const attId = norm(att.employeeId);
+        const attName = norm(att.employeeName);
+        const matchedEmp = employees.find(e => {
+          const eId = norm(e.id);
+          const eName = norm(e.name);
+          if (attId) return eId === attId;
+          return !!(eName && attName && attName === eName);
+        });
+        return matchedEmp ? matchedEmp.role !== 'admin' : Boolean(att.employeeName);
+      });
     } else {
-      list = list.filter(att => 
-        att.employeeId?.toLowerCase() === selectedEmployee.id?.toLowerCase() ||
-        (att.employeeName && selectedEmployee.name && att.employeeName.toLowerCase().includes(selectedEmployee.name.toLowerCase())) ||
-        (selectedEmployee.id && att.employeeId && att.employeeId.toLowerCase().includes(selectedEmployee.id.toLowerCase()))
-      );
+      const selId = norm(selectedEmployee.id);
+      const selName = norm(selectedEmployee.name);
+      list = list.filter(att => {
+        const attId = norm(att.employeeId);
+        if (attId && selId) return attId === selId;
+        const attName = norm(att.employeeName);
+        return !!(selName && attName && attName === selName);
+      });
     }
 
     if (filterDate) {

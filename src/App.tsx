@@ -29,6 +29,13 @@ import {
   getOvertimeFromSupabase,
   upsertEmployeeToSupabase,
   upsertAttendanceToSupabase,
+  saveAttendanceEventToSupabase,
+  getAttendanceDocFromSupabase,
+  flushPendingAttendanceQueue,
+  testFirestoreConnection,
+  FIRESTORE_CONSOLE_UPGRADE_URL,
+  normalizeEmployeeId,
+  buildAttendanceDocId,
   upsertLeaveToSupabase,
   upsertLogbookToSupabase,
   upsertSettingsToSupabase,
@@ -49,6 +56,24 @@ import {
   isQuotaError,
   SQL_CREATION_SCRIPT
 } from './utils/supabase';
+
+const getLocalDateStr = (d: Date = new Date()): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const isStrictAttendanceOwner = (att: Attendance, empId: string, empName: string): boolean => {
+  const targetId = normalizeEmployeeId(empId);
+  const attId = normalizeEmployeeId(att.employeeId);
+  if (attId && targetId) {
+    return attId === targetId;
+  }
+  const targetName = (empName || '').trim().toLowerCase();
+  const attName = (att.employeeName || '').trim().toLowerCase();
+  return Boolean(!attId && attName && targetName && attName === targetName);
+};
 // Components
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
@@ -108,21 +133,41 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<Employee | null>(null);
   const [activeView, setActiveView] = useState('dashboard');
   const [viewMode, setViewMode] = useState<'mobile' | 'desktop'>(() => {
-    try {
-      const saved = localStorage.getItem('sapariau_view_layout_mode');
-      return saved === 'desktop' ? 'desktop' : 'mobile';
-    } catch {
-      return 'mobile';
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 1024 ? 'desktop' : 'mobile';
     }
+    return 'desktop';
   });
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const manualViewModeRef = useRef(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 1024;
+    }
+    return true;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      const isDesktop = window.innerWidth >= 1024;
+      if (!manualViewModeRef.current) {
+        setViewMode(isDesktop ? 'desktop' : 'mobile');
+      }
+      if (!isDesktop) {
+        setSidebarOpen(false);
+      } else if (!manualViewModeRef.current) {
+        setSidebarOpen(true);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const toggleViewMode = () => {
+    manualViewModeRef.current = true;
     setViewMode(prev => {
       const next = prev === 'mobile' ? 'desktop' : 'mobile';
-      try {
-        localStorage.setItem('sapariau_view_layout_mode', next);
-      } catch {}
+      setSidebarOpen(next === 'desktop' && typeof window !== 'undefined' && window.innerWidth >= 1024);
       return next;
     });
   };
@@ -155,7 +200,7 @@ export default function App() {
   }, [toast]);
 
   // Initialize data on load and keep synchronized in realtime with Cloud Firestore
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (forceRefresh: boolean = false) => {
     // 1. Immediately load local storage to ensure instant offline-first rendering
     const data = getStoredData();
     setEmployees(data.employees);
@@ -164,9 +209,8 @@ export default function App() {
     setLogbooks(data.logbooks);
     setSettings(data.settings);
 
-    // Clean up legacy global quota key and protect official employee IDs
+    // Protect official employee IDs from stale deleted-list entries
     try {
-      localStorage.removeItem('firebase_firestore_quota_exceeded_date');
       const storedDel = localStorage.getItem('ppnpn_deleted_employee_ids');
       if (storedDel) {
         const parsed = JSON.parse(storedDel);
@@ -187,29 +231,29 @@ export default function App() {
 
     setIsSyncingSupabase(true);
     try {
-      // Sync non-subscribed modules: Leaves, Logbooks, Settings, Overtime
+      // Sync non-subscribed modules using TTL cache on boot (force only on explicit reconnect)
       // Note: Employees, Deleted Records, and Attendance are handled entirely by live onSnapshot listeners
-      const rawDbLeaves = await getLeavesFromSupabase(true);
+      const rawDbLeaves = await getLeavesFromSupabase(forceRefresh);
       if (rawDbLeaves && rawDbLeaves.length > 0) {
         const dbLeaves = rawDbLeaves.filter(l => !isNonPpnpn(l.employeeId, l.employeeName));
         setLeaves(dbLeaves);
         safeSetLocalStorageItem('ppnpn_leaves', dbLeaves.filter(l => l.type !== 'Lembur'));
       }
 
-      const rawDbLogs = await getLogbooksFromSupabase(true);
+      const rawDbLogs = await getLogbooksFromSupabase(forceRefresh);
       if (rawDbLogs && rawDbLogs.length > 0) {
         const dbLogs = rawDbLogs.filter(l => !isNonPpnpn(l.employeeId, l.employeeName));
         setLogbooks(dbLogs);
         safeSetLocalStorageItem('ppnpn_logbooks', dbLogs);
       }
 
-      const dbSettings = await getSettingsFromSupabase(true);
+      const dbSettings = await getSettingsFromSupabase(forceRefresh);
       if (dbSettings) {
         setSettings(dbSettings);
         safeSetLocalStorageItem('ppnpn_settings', dbSettings);
       }
 
-      const dbOvertime = await getOvertimeFromSupabase(true);
+      const dbOvertime = await getOvertimeFromSupabase(forceRefresh);
       if (dbOvertime && dbOvertime.length > 0) {
         safeSetLocalStorageItem('overtime_attendance_records', dbOvertime);
       }
@@ -240,7 +284,7 @@ export default function App() {
       if (isConnected) {
         showToast("Berhasil terhubung ke database cloud Firebase Firestore! Status kini ONLINE.", "success", "Database Online");
         setListenerKey(k => k + 1); // Triggers clean re-subscription
-        loadAllData().catch(err => console.warn("Background loadAllData notice:", err));
+        loadAllData(true).catch(err => console.warn("Background loadAllData notice:", err));
       } else {
         const err = getLastSupabaseError();
         showToast(`Status Database: Offline. ${err || 'Batas kuota masih tercapai'}. Tetap berjalan dengan data lokal.`, "error", "Database Offline");
@@ -253,7 +297,32 @@ export default function App() {
   }, [loadAllData, showToast]);
 
   useEffect(() => {
-    loadAllData();
+    loadAllData(false);
+
+    if (!isSupabaseQuotaExceeded()) {
+      testFirestoreConnection().then(ok => {
+        if (!ok && isSupabaseQuotaExceeded()) {
+          setIsQuotaExceeded(true);
+          setSupabaseConnected(false);
+        }
+      }).catch(() => {});
+
+      flushPendingAttendanceQueue().then(res => {
+        if (res.flushed > 0) {
+          showToast(`${res.flushed} data presensi tertunda berhasil disinkronkan ke database Firebase!`, "success", "Sinkronisasi Otomatis");
+        }
+      }).catch(() => {});
+    }
+
+    const handleOnline = () => {
+      if (isSupabaseQuotaExceeded()) return;
+      flushPendingAttendanceQueue().then(res => {
+        if (res.flushed > 0) {
+          showToast(`${res.flushed} data presensi otomatis tersimpan ke database setelah koneksi kembali!`, "success", "Koneksi Pulih");
+        }
+      }).catch(() => {});
+    };
+    window.addEventListener('online', handleOnline);
 
     // 1. Subscribe to deleted records (single source of truth for deleted employee IDs)
     const unsubDel = subscribeToDeletedEmployeesFromSupabase((deletedIds, isFromCache) => {
@@ -301,8 +370,11 @@ export default function App() {
     // 2. Subscribe to employees (single source of truth for employee data)
     const unsubEmp = subscribeToEmployeesFromSupabase((dbEmps, isFromCache) => {
       if (isFromCache !== undefined) setIsDataFromCache(isFromCache);
-      setSupabaseConnected(!isSupabaseQuotaExceeded());
-      setIsQuotaExceeded(false);
+      const quotaNow = isSupabaseQuotaExceeded();
+      setSupabaseConnected(!quotaNow);
+      if (!isFromCache && !quotaNow) {
+        setIsQuotaExceeded(false);
+      }
 
       if (dbEmps) {
         rawRemoteEmployeesRef.current = dbEmps;
@@ -358,27 +430,45 @@ export default function App() {
       if (dbAtt && dbAtt.length > 0) {
         setAttendance(prev => {
           const map = new Map<string, Attendance>();
-          const getKey = (att: Attendance) => `${(att.employeeId || att.employeeName || 'emp').toLowerCase()}_${att.date}`;
+          const prevMap = new Map<string, Attendance>();
+          const getKey = (att: Attendance) => `${normalizeEmployeeId(att.employeeId)}_${(att.date || '').trim()}`;
+          prev.forEach(p => {
+            const pk = getKey(p);
+            if (p.employeeId && p.date) prevMap.set(pk, p);
+          });
+
+          const today = getLocalDateStr();
           // Firestore database is the authoritative source of truth
           dbAtt.filter(a => !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
             const k = getKey(a);
-            const prevItem = prev.find(p => getKey(p) === k);
-            // Protect local Clock Out from being wiped out by a delayed snapshot
-            if (prevItem && prevItem.checkOut && !a.checkOut) {
-              map.set(k, {
-                ...a,
-                checkOut: prevItem.checkOut,
-                checkOutPhoto: prevItem.checkOutPhoto || a.checkOutPhoto,
-                checkOutLocation: prevItem.checkOutLocation || a.checkOutLocation,
-                checkOutAddress: prevItem.checkOutAddress || a.checkOutAddress,
-                checkOutStatus: prevItem.checkOutStatus || a.checkOutStatus || 'Tepat Waktu'
-              });
-            } else {
-              map.set(k, a);
+            const prevItem = prevMap.get(k);
+            // Protect in-flight local Clock In / Clock Out from being wiped by a delayed snapshot
+            const mergedItem: Attendance = { ...a };
+            if (prevItem && prevItem.date === today) {
+              if (prevItem.checkIn && !mergedItem.checkIn && !prevItem.checkInPhoto?.includes('unsplash')) {
+                mergedItem.checkIn = prevItem.checkIn;
+                mergedItem.checkInPhoto = prevItem.checkInPhoto || mergedItem.checkInPhoto;
+                mergedItem.checkInLocation = prevItem.checkInLocation || mergedItem.checkInLocation;
+                mergedItem.checkInAddress = prevItem.checkInAddress || mergedItem.checkInAddress;
+                mergedItem.checkInStatus = prevItem.checkInStatus || mergedItem.checkInStatus;
+              }
+              if (prevItem.checkOut && !mergedItem.checkOut && !prevItem.checkOutPhoto?.includes('unsplash')) {
+                mergedItem.checkOut = prevItem.checkOut;
+                mergedItem.checkOutPhoto = prevItem.checkOutPhoto || mergedItem.checkOutPhoto;
+                mergedItem.checkOutLocation = prevItem.checkOutLocation || mergedItem.checkOutLocation;
+                mergedItem.checkOutAddress = prevItem.checkOutAddress || mergedItem.checkOutAddress;
+                mergedItem.checkOutStatus = prevItem.checkOutStatus || mergedItem.checkOutStatus || 'Tepat Waktu';
+              }
+            } else if (prevItem && prevItem.checkOut && !mergedItem.checkOut && !prevItem.checkOutPhoto?.includes('unsplash')) {
+              mergedItem.checkOut = prevItem.checkOut;
+              mergedItem.checkOutPhoto = prevItem.checkOutPhoto || mergedItem.checkOutPhoto;
+              mergedItem.checkOutLocation = prevItem.checkOutLocation || mergedItem.checkOutLocation;
+              mergedItem.checkOutAddress = prevItem.checkOutAddress || mergedItem.checkOutAddress;
+              mergedItem.checkOutStatus = prevItem.checkOutStatus || mergedItem.checkOutStatus || 'Tepat Waktu';
             }
+            map.set(k, mergedItem);
           });
           // Preserve today's real optimistic clock-in or clock-out if not yet reflected in snapshot
-          const today = new Date().toISOString().split('T')[0];
           prev.filter(a => a.date === today && !isNonPpnpn(a.employeeId, a.employeeName) && (a.checkIn || a.checkOut) && !a.checkInPhoto?.includes('unsplash')).forEach(a => {
             const k = getKey(a);
             if (!map.has(k)) {
@@ -398,6 +488,7 @@ export default function App() {
     });
 
     return () => {
+      window.removeEventListener('online', handleOnline);
       try {
         if (typeof unsubAtt === 'function') unsubAtt();
         if (typeof unsubEmp === 'function') unsubEmp();
@@ -409,9 +500,10 @@ export default function App() {
   // Synchronize currentUser with the latest employee record from employees list
   useEffect(() => {
     if (currentUser) {
-      const freshEmp = employees.find(e => e.id === currentUser.id);
-      if (freshEmp && (freshEmp.cutiQuota !== currentUser.cutiQuota || freshEmp.name !== currentUser.name || freshEmp.position !== currentUser.position)) {
-        setCurrentUser(prev => prev ? { ...prev, cutiQuota: freshEmp.cutiQuota, name: freshEmp.name, position: freshEmp.position } : null);
+      const currentIdNorm = normalizeEmployeeId(currentUser.id);
+      const freshEmp = employees.find(e => normalizeEmployeeId(e.id) === currentIdNorm);
+      if (freshEmp && (freshEmp.cutiQuota !== currentUser.cutiQuota || freshEmp.name !== currentUser.name || freshEmp.position !== currentUser.position || freshEmp.role !== currentUser.role)) {
+        setCurrentUser(prev => prev ? { ...prev, id: normalizeEmployeeId(freshEmp.id), cutiQuota: freshEmp.cutiQuota, name: freshEmp.name, position: freshEmp.position, role: freshEmp.role } : null);
       }
     }
   }, [employees]);
@@ -530,25 +622,21 @@ export default function App() {
     }
   };
 
-  // Sync today's attendance for the logged-in user
-  const todayDateStr = useMemo(() => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+  // Sync today's attendance for the logged-in user (auto-refreshes across midnight)
+  const [todayDateStr, setTodayDateStr] = useState<string>(() => getLocalDateStr());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const latest = getLocalDateStr();
+      setTodayDateStr(prev => (prev === latest ? prev : latest));
+    }, 30000);
+    return () => clearInterval(timer);
   }, []);
 
   const todayAttendance = useMemo(() => {
     if (!currentUser) return null;
 
-    const isMatch = (att: Attendance) => 
-      (att.employeeId && att.employeeId.toLowerCase() === currentUser.id.toLowerCase()) ||
-      (att.employeeName && currentUser.name && (
-        att.employeeName.toLowerCase().trim() === currentUser.name.toLowerCase().trim() ||
-        att.employeeName.toLowerCase().includes(currentUser.name.toLowerCase().trim()) ||
-        currentUser.name.toLowerCase().includes(att.employeeName.toLowerCase().trim())
-      ));
+    const isMatch = (att: Attendance) =>
+      isStrictAttendanceOwner(att, currentUser.id, currentUser.name);
 
     // 1. Primary: Strictly match today's date
     const standard = attendance.find(att => isMatch(att) && att.date === todayDateStr) || null;
@@ -563,10 +651,7 @@ export default function App() {
     if (isSecurity) {
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
-      const yYear = yesterday.getFullYear();
-      const yMonth = String(yesterday.getMonth() + 1).padStart(2, '0');
-      const yDay = String(yesterday.getDate()).padStart(2, '0');
-      const yesterdayStr = `${yYear}-${yMonth}-${yDay}`;
+      const yesterdayStr = getLocalDateStr(yesterday);
 
       const openYesterday = attendance.find(att => isMatch(att) && att.date === yesterdayStr && att.checkIn && !att.checkOut);
       if (openYesterday) {
@@ -589,7 +674,11 @@ export default function App() {
     setCurrentUser(user);
     setActiveView('dashboard');
     if (typeof window !== 'undefined') {
-      setSidebarOpen(window.innerWidth >= 1024);
+      const isDesktop = window.innerWidth >= 1024;
+      if (!manualViewModeRef.current) {
+        setViewMode(isDesktop ? 'desktop' : 'mobile');
+      }
+      setSidebarOpen(isDesktop && (manualViewModeRef.current ? viewMode === 'desktop' : true));
     }
   };
 
@@ -993,8 +1082,8 @@ export default function App() {
     
     const newLog: Logbook = {
       id: `log_${Date.now()}`,
-      employeeId: currentUser.id,
-      employeeName: currentUser.name,
+      employeeId: normalizeEmployeeId(currentUser.id),
+      employeeName: (currentUser.name || '').trim(),
       date: todayDateStr,
       time: timeStr,
       content,
@@ -1024,130 +1113,140 @@ export default function App() {
   };
 
   // Attendance actions
-  const handleAttendanceSubmit = async (attendanceData: Partial<Attendance>) => {
+  const handleAttendanceSubmit = async (attendanceData: Partial<Attendance> & { eventType?: 'masuk' | 'pulang' }) => {
     if (!currentUser) return;
 
-    let updatedAttendance = [...attendance];
-    const isMasuk = attendanceData.checkIn !== undefined && attendanceData.checkIn !== null;
-    const isSecurity = currentUser.role === 'security' || 
-      currentUser.position?.toLowerCase()?.includes('security') || 
-      currentUser.position?.toLowerCase()?.includes('satpam') || 
-      currentUser.position?.toLowerCase()?.includes('keamanan');
+    // Resolve canonical identity strictly from logged-in PPNPN account (exact lowercase ID)
+    const canonicalId = normalizeEmployeeId(currentUser.id);
+    const canonicalEmp = employees.find(e => normalizeEmployeeId(e.id) === canonicalId);
+    const canonicalName = (canonicalEmp?.name || currentUser.name || '').trim();
+    const effectiveRole = canonicalEmp?.role || currentUser.role;
+    const effectivePos = canonicalEmp?.position || currentUser.position || '';
 
-    // For daytime PPNPN, targetDate is always todayDateStr
-    const targetDate = (attendanceData.date && (attendanceData.date === todayDateStr || isSecurity))
+    const eventType: 'masuk' | 'pulang' = attendanceData.eventType
+      ? attendanceData.eventType
+      : (attendanceData.checkIn !== undefined && attendanceData.checkIn !== null ? 'masuk' : 'pulang');
+    const isMasuk = eventType === 'masuk';
+
+    const isSecurity = effectiveRole === 'security' ||
+      effectivePos.toLowerCase().includes('security') ||
+      effectivePos.toLowerCase().includes('satpam') ||
+      effectivePos.toLowerCase().includes('keamanan');
+
+    const freshTodayStr = getLocalDateStr();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = getLocalDateStr(yesterday);
+
+    const isUserMatch = (att: Attendance) =>
+      isStrictAttendanceOwner(att, canonicalId, canonicalName);
+
+    // Determine exact target date & check existing record (in React state + direct Firestore fallback)
+    let targetDate = (attendanceData.date && (attendanceData.date === freshTodayStr || (isSecurity && attendanceData.date === yesterdayStr)))
       ? attendanceData.date
-      : todayDateStr;
+      : freshTodayStr;
 
-    const isUserMatch = (att: Attendance) => 
-      (att.employeeId && att.employeeId.toLowerCase() === currentUser.id.toLowerCase()) ||
-      (att.employeeName && currentUser.name && (
-        att.employeeName.toLowerCase().trim() === currentUser.name.toLowerCase().trim() ||
-        att.employeeName.toLowerCase().includes(currentUser.name.toLowerCase().trim()) ||
-        currentUser.name.toLowerCase().includes(att.employeeName.toLowerCase().trim())
-      ));
+    let existingRecord: Attendance | null =
+      attendance.find(att => isUserMatch(att) && att.date === targetDate) || null;
 
-    let recordToSave: Attendance | null = null;
-
-    if (isMasuk) {
-      const existingIdx = updatedAttendance.findIndex(att => isUserMatch(att) && att.date === targetDate);
-
-      if (existingIdx !== -1) {
-        recordToSave = {
-          ...updatedAttendance[existingIdx],
-          checkIn: attendanceData.checkIn!,
-          checkInPhoto: attendanceData.checkInPhoto!,
-          checkInLocation: attendanceData.checkInLocation!,
-          checkInAddress: attendanceData.checkInAddress!,
-          checkInStatus: attendanceData.checkInStatus!,
-          logbookNotes: attendanceData.logbookNotes || updatedAttendance[existingIdx].logbookNotes,
-          shift: attendanceData.shift || updatedAttendance[existingIdx].shift
-        };
-        updatedAttendance[existingIdx] = recordToSave;
+    if (!isMasuk && isSecurity && !existingRecord?.checkIn) {
+      // Check yesterday's overnight shift locally first
+      const openYesterdayLocal = attendance.find(
+        att => isUserMatch(att) && att.date === yesterdayStr && att.checkIn && !att.checkOut
+      );
+      if (openYesterdayLocal) {
+        targetDate = yesterdayStr;
+        existingRecord = openYesterdayLocal;
       } else {
-        recordToSave = {
-          id: `att_${currentUser.id}_${targetDate}`,
-          employeeId: currentUser.id,
-          employeeName: currentUser.name,
-          date: targetDate,
-          checkIn: attendanceData.checkIn!,
-          checkOut: null,
-          checkInPhoto: attendanceData.checkInPhoto!,
-          checkOutPhoto: null,
-          checkInLocation: attendanceData.checkInLocation!,
-          checkOutLocation: null,
-          checkInAddress: attendanceData.checkInAddress!,
-          checkOutAddress: null,
-          checkInStatus: attendanceData.checkInStatus!,
-          checkOutStatus: null,
-          logbookNotes: attendanceData.logbookNotes,
-          shift: attendanceData.shift
-        };
-        updatedAttendance.push(recordToSave);
-      }
-
-      // If logbook note is added inside Check-In modal, push to Logbook lists
-      if (attendanceData.logbookNotes) {
-        handleSubmitLogbook(attendanceData.logbookNotes);
-      }
-    } else {
-      // update checkOut data
-      // 1. Strictly match by targetDate (today's date)
-      let matchedIdx = updatedAttendance.findIndex(att => isUserMatch(att) && att.date === targetDate);
-
-      // 2. Only for security: match open overnight shift from yesterday
-      if (matchedIdx === -1 && isSecurity) {
-        matchedIdx = updatedAttendance.findIndex(att => isUserMatch(att) && att.checkIn && !att.checkOut);
-      }
-
-      if (matchedIdx !== -1) {
-        recordToSave = {
-          ...updatedAttendance[matchedIdx],
-          checkOut: attendanceData.checkOut!,
-          checkOutPhoto: attendanceData.checkOutPhoto || updatedAttendance[matchedIdx].checkOutPhoto || null,
-          checkOutLocation: attendanceData.checkOutLocation || updatedAttendance[matchedIdx].checkOutLocation || null,
-          checkOutAddress: attendanceData.checkOutAddress || updatedAttendance[matchedIdx].checkOutAddress || null,
-          checkOutStatus: 'Tepat Waktu' as const
-        };
-        updatedAttendance[matchedIdx] = recordToSave;
-      } else {
-        // 3. Create a record for targetDate with checkOut (leave checkIn null if employee did not clock in)
-        recordToSave = {
-          id: `att_${currentUser.id.toLowerCase()}_${targetDate}`,
-          employeeId: currentUser.id.toLowerCase(),
-          employeeName: currentUser.name,
-          date: targetDate,
-          checkIn: null,
-          checkOut: attendanceData.checkOut!,
-          checkInPhoto: null,
-          checkOutPhoto: attendanceData.checkOutPhoto || null,
-          checkInLocation: null,
-          checkOutLocation: attendanceData.checkOutLocation || null,
-          checkInAddress: null,
-          checkOutAddress: attendanceData.checkOutAddress || null,
-          checkInStatus: null,
-          checkOutStatus: 'Tepat Waktu' as const,
-          shift: attendanceData.shift
-        };
-        updatedAttendance.push(recordToSave);
+        // Fallback: check Firestore directly so fast Clock Out on mobile never misses yesterday's open shift
+        const yesterdayDoc = await getAttendanceDocFromSupabase(buildAttendanceDocId(canonicalId, yesterdayStr));
+        if (yesterdayDoc && yesterdayDoc.checkIn && !yesterdayDoc.checkOut) {
+          targetDate = yesterdayStr;
+          existingRecord = yesterdayDoc;
+        }
       }
     }
 
-    setAttendance(updatedAttendance);
-    saveAttendance(updatedAttendance);
-
-    if (recordToSave) {
-      try {
-        const saved = await upsertAttendanceToSupabase(recordToSave, true);
-        if (saved) {
-          showToast(`Presensi ${isMasuk ? 'Clock In' : 'Clock Out'} berhasil disimpan otomatis ke database!`, "success", "Database Tersimpan");
-        } else {
-          showToast(`Presensi ${isMasuk ? 'Clock In' : 'Clock Out'} disimpan ke cache lokal.`, "info", "Penyimpanan");
-        }
-      } catch (err) {
-        console.error("Error saving attendance to database:", err);
-        showToast(`Presensi ${isMasuk ? 'Clock In' : 'Clock Out'} tersimpan secara lokal.`, "info", "Penyimpanan");
+    if (!existingRecord) {
+      // Direct single-doc check in Firestore so local state always merges cleanly with any existing Cloud record
+      const targetDoc = await getAttendanceDocFromSupabase(buildAttendanceDocId(canonicalId, targetDate));
+      if (targetDoc && isStrictAttendanceOwner(targetDoc, canonicalId, canonicalName)) {
+        existingRecord = targetDoc;
       }
+    }
+
+    const docId = buildAttendanceDocId(canonicalId, targetDate);
+    const nowIso = new Date().toISOString();
+
+    const recordToSave: Attendance = isMasuk
+      ? {
+          id: docId,
+          employeeId: canonicalId,
+          employeeName: canonicalName,
+          date: targetDate,
+          checkIn: attendanceData.checkIn!,
+          checkOut: existingRecord?.checkOut ?? null,
+          checkInPhoto: attendanceData.checkInPhoto ?? existingRecord?.checkInPhoto ?? null,
+          checkOutPhoto: existingRecord?.checkOutPhoto ?? null,
+          checkInLocation: attendanceData.checkInLocation ?? existingRecord?.checkInLocation ?? null,
+          checkOutLocation: existingRecord?.checkOutLocation ?? null,
+          checkInAddress: attendanceData.checkInAddress ?? existingRecord?.checkInAddress ?? null,
+          checkOutAddress: existingRecord?.checkOutAddress ?? null,
+          checkInStatus: attendanceData.checkInStatus ?? 'Tepat Waktu',
+          checkOutStatus: existingRecord?.checkOutStatus ?? null,
+          logbookNotes: attendanceData.logbookNotes || existingRecord?.logbookNotes,
+          shift: attendanceData.shift || existingRecord?.shift || (isSecurity ? 'Fleksibel' : undefined),
+          updatedAt: nowIso
+        }
+      : {
+          id: docId,
+          employeeId: canonicalId,
+          employeeName: canonicalName,
+          date: targetDate,
+          checkIn: existingRecord?.checkIn ?? null,
+          checkOut: attendanceData.checkOut!,
+          checkInPhoto: existingRecord?.checkInPhoto ?? null,
+          checkOutPhoto: attendanceData.checkOutPhoto ?? existingRecord?.checkOutPhoto ?? null,
+          checkInLocation: existingRecord?.checkInLocation ?? null,
+          checkOutLocation: attendanceData.checkOutLocation ?? existingRecord?.checkOutLocation ?? null,
+          checkInAddress: existingRecord?.checkInAddress ?? null,
+          checkOutAddress: attendanceData.checkOutAddress ?? existingRecord?.checkOutAddress ?? null,
+          checkInStatus: existingRecord?.checkInStatus ?? null,
+          checkOutStatus: attendanceData.checkOutStatus ?? 'Tepat Waktu',
+          logbookNotes: existingRecord?.logbookNotes,
+          shift: existingRecord?.shift || attendanceData.shift || (isSecurity ? 'Fleksibel' : undefined),
+          updatedAt: nowIso
+        };
+
+    // Functional state update so concurrent updates / snapshots are never clobbered
+    setAttendance(prev => {
+      const next = [...prev];
+      const idx = next.findIndex(att => att.id === docId || (isUserMatch(att) && att.date === targetDate));
+      if (idx !== -1) {
+        next[idx] = recordToSave;
+      } else {
+        next.push(recordToSave);
+      }
+      saveAttendance(next);
+      return next;
+    });
+
+    // If logbook note is added inside Check-In modal, push to Logbook lists
+    if (isMasuk && attendanceData.logbookNotes) {
+      handleSubmitLogbook(attendanceData.logbookNotes);
+    }
+
+    // Write ONLY the event-specific fields to Firestore with merge: true + offline retry queue
+    const saveRes = await saveAttendanceEventToSupabase(recordToSave, eventType);
+    const label = isMasuk ? 'Clock In' : 'Clock Out';
+    if (saveRes.syncedToCloud) {
+      setSupabaseConnected(true);
+      setIsQuotaExceeded(false);
+      showToast(`Presensi ${label} ${canonicalName} (${targetDate}) otomatis terekam di database Firebase!`, "success", "Terekam di Database");
+    } else if (saveRes.queued) {
+      showToast(`Presensi ${label} ${canonicalName} disimpan di perangkat dan otomatis disinkronkan ke database saat koneksi siap.`, "info", "Antrean Sinkronisasi");
+    } else {
+      showToast(`Gagal merekam presensi ${label} ${canonicalName}: ${saveRes.error || 'Periksa koneksi internet.'}`, "error", "Gagal Menyimpan");
     }
 
     setAbsenModalType(null);
@@ -1759,48 +1858,46 @@ export default function App() {
   return (
     <div className={`min-h-screen font-sans antialiased text-slate-800 ${
       viewMode === 'mobile' 
-        ? 'bg-slate-900 flex flex-col items-center justify-start overflow-x-hidden selection:bg-blue-100' 
+        ? 'bg-white sm:bg-slate-900 flex flex-col items-center justify-start overflow-x-hidden selection:bg-blue-100' 
         : 'flex h-screen bg-slate-50 overflow-hidden'
     }`}>
       
-      {/* Floating View Switcher on PC/Desktop (discreet pill at top-right) */}
-      <div className="hidden lg:flex fixed top-3 right-4 z-[999] items-center gap-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 text-white p-1 rounded-full shadow-2xl text-xs">
-        <button
-          onClick={() => {
-            setViewMode('mobile');
-            try { localStorage.setItem('sapariau_view_layout_mode', 'mobile'); } catch {}
-          }}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
-            viewMode === 'mobile' 
-              ? 'bg-blue-600 text-white shadow-sm' 
-              : 'text-slate-400 hover:text-white'
-          }`}
-          title="Tampilan persis Handphone (SAPA RIAU Mobile)"
-        >
-          <Smartphone className="w-3.5 h-3.5" />
-          <span>Tampilan HP</span>
-        </button>
-        <button
-          onClick={() => {
-            setViewMode('desktop');
-            try { localStorage.setItem('sapariau_view_layout_mode', 'desktop'); } catch {}
-          }}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
-            viewMode === 'desktop' 
-              ? 'bg-blue-600 text-white shadow-sm' 
-              : 'text-slate-400 hover:text-white'
-          }`}
-          title="Tampilan Desktop Lebar"
-        >
-          <Monitor className="w-3.5 h-3.5" />
-          <span>Mode Lebar</span>
-        </button>
-      </div>
+      {/* Floating View Switcher on PC/Desktop only when previewing Mobile mode (Header has toggle in Desktop mode) */}
+      {viewMode === 'mobile' && (
+        <div className="hidden lg:flex fixed top-3 right-4 z-[999] items-center gap-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 text-white p-1 rounded-full shadow-2xl text-xs">
+          <button
+            onClick={() => {
+              manualViewModeRef.current = true;
+              setViewMode('mobile');
+              setSidebarOpen(false);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer bg-blue-600 text-white shadow-sm"
+            title="Tampilan persis Handphone (SAPA RIAU Mobile)"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Tampilan HP</span>
+          </button>
+          <button
+            onClick={() => {
+              manualViewModeRef.current = true;
+              setViewMode('desktop');
+              setSidebarOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer text-slate-400 hover:text-white"
+            title="Tampilan Desktop Lebar"
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>Mode Lebar</span>
+          </button>
+        </div>
+      )}
 
-      {/* Backdrop overlay for Sidebar Drawer */}
+      {/* Backdrop overlay for Sidebar Drawer (only on mobile or drawer-only preview, never on static desktop sidebar) */}
       {sidebarOpen && (
         <div 
-          className="fixed inset-0 bg-black/60 z-50 backdrop-blur-xs transition-opacity duration-300 cursor-pointer"
+          className={`fixed inset-0 bg-black/60 z-40 backdrop-blur-xs transition-opacity duration-300 cursor-pointer ${
+            viewMode === 'mobile' ? 'block' : 'block lg:hidden'
+          }`}
           onClick={() => setSidebarOpen(false)}
         />
       )}
@@ -1811,7 +1908,9 @@ export default function App() {
         activeView={activeView}
         onViewChange={(v) => {
           handleViewChange(v);
-          setSidebarOpen(false);
+          if (viewMode === 'mobile' || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
+            setSidebarOpen(false);
+          }
         }}
         onLogout={handleLogout}
         supabaseConnected={supabaseConnected}
@@ -1825,8 +1924,8 @@ export default function App() {
       {/* 2. PHONE CONTAINER in mobile mode (or full container in desktop mode) */}
       <div className={`flex flex-col bg-white min-h-screen relative ${
         viewMode === 'mobile'
-          ? 'w-full max-w-md mx-auto shadow-2xl border-x border-slate-200/60 pb-20 overflow-x-hidden'
-          : 'flex-1 min-w-0 overflow-hidden bg-slate-50'
+          ? 'w-full max-w-md mx-auto sm:shadow-2xl border-0 sm:border-x sm:border-slate-200/60 pb-20 overflow-x-hidden'
+          : 'flex-1 min-w-0 h-screen overflow-hidden bg-slate-50'
       }`}>
         
         {/* TOP BAR / HEADER */}
@@ -1848,14 +1947,22 @@ export default function App() {
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
               <div className="text-[11px] leading-tight">
-                <span className="font-bold text-amber-900">Mode Offline / Cache: </span>
+                <span className="font-bold text-amber-900">Kuota Harian Database Tercapai: </span>
                 <span className="text-amber-800">
-                  Data disajikan dari cache lokal ({isDataFromCache ? 'Cache Lokal' : 'Tersimpan'}).
+                  Data disajikan dari cache lokal ({isDataFromCache ? 'Cache Lokal' : 'Tersimpan'}) dan reset otomatis pukul 00:00 waktu Pasifik (~15:00 WIB). Presensi tetap masuk antrean otomatis.
                 </span>
+                <a
+                  href={FIRESTORE_CONSOLE_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center font-semibold text-amber-950 underline hover:text-amber-700 ml-1"
+                >
+                  Cek Kuota
+                </a>
                 <button
                   onClick={handleManualReconnect}
                   disabled={isSyncingSupabase}
-                  className="inline-flex items-center gap-1 font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 px-2 py-0.5 rounded text-[10px] ml-1 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 px-2 py-0.5 rounded text-[10px] ml-1.5 transition-colors cursor-pointer"
                 >
                   <RefreshCw className={`w-2.5 h-2.5 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
                   Hubungkan Ulang
@@ -1875,7 +1982,7 @@ export default function App() {
         {/* COMPONENT ROUTER PANEL */}
         <main className={`flex-1 ${
           viewMode === 'mobile' 
-            ? 'p-0 bg-white overflow-y-auto' 
+            ? (activeView === 'dashboard' || activeView === 'home' ? 'p-0 bg-white overflow-y-auto' : 'p-3.5 pb-24 bg-slate-50 overflow-y-auto')
             : 'overflow-y-auto p-3.5 sm:p-5 md:p-6 lg:p-8 pb-24 lg:pb-8 bg-slate-50'
         }`}>
           <div className={viewMode === 'mobile' ? 'w-full' : 'max-w-7xl mx-auto'}>
@@ -1909,7 +2016,7 @@ export default function App() {
 
       {/* 5. FLOATING SYSTEM NOTIFICATION TOAST */}
       {toast && (
-        <div className="fixed top-5 right-5 z-[9999] max-w-sm w-full bg-slate-900/95 backdrop-blur border border-slate-700 text-white rounded-xl shadow-2xl p-4 flex items-start gap-3 transition-all animate-in fade-in slide-in-from-top-2">
+        <div className="fixed top-4 left-3 right-3 sm:left-auto sm:right-5 sm:w-full sm:max-w-sm z-[9999] bg-slate-900/95 backdrop-blur border border-slate-700 text-white rounded-xl shadow-2xl p-4 flex items-start gap-3 transition-all animate-in fade-in slide-in-from-top-2">
           {toast.type === 'success' && (
             <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
               <CheckCircle className="w-5 h-5" />

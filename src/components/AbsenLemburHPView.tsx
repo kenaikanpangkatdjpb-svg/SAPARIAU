@@ -32,9 +32,15 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [absenType, setAbsenType] = useState<'masuk' | 'pulang'>('masuk');
   
+  const cleanUserId = (user.id || '').trim().toLowerCase();
+  const isMyOvertimeRecord = (r: OvertimeAttendanceRecord) =>
+    (r.employeeId || '').trim().toLowerCase() === cleanUserId;
+
   // High fidelity states
   const [selectedDate, setSelectedDate] = useState(() => {
-    return new Date().toISOString().split('T')[0];
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   });
   const [gpsMode, setGpsMode] = useState<'simulasi_in' | 'simulasi_out' | 'riil'>('riil');
   const [loadingGPS, setLoadingGPS] = useState(false);
@@ -67,8 +73,8 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
         const isReset = localStorage.getItem('app_is_reset') === 'true' || localStorage.getItem('app_is_reset_lembur') === 'true';
         const initial: OvertimeAttendanceRecord[] = isReset ? [] : [
           {
-            id: `ov_att_${user.id}_2026-06-25`,
-            employeeId: user.id,
+            id: `ov_att_${cleanUserId}_2026-06-25`,
+            employeeId: cleanUserId,
             employeeName: user.name,
             date: '2026-06-25',
             clockIn: '17:05',
@@ -83,8 +89,8 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
             status: 'Approved'
           },
           {
-            id: `ov_att_${user.id}_2026-06-26`,
-            employeeId: user.id,
+            id: `ov_att_${cleanUserId}_2026-06-26`,
+            employeeId: cleanUserId,
             employeeName: user.name,
             date: '2026-06-26',
             clockIn: '17:00',
@@ -115,8 +121,8 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
     // Trigger storage event so that components recalculate if needed
     window.dispatchEvent(new Event('storage'));
 
-    // Upload to Supabase for real-time tracking
-    const currentRecord = updated.find(r => r.employeeId === user.id && r.date === selectedDate);
+    // Upload to Firebase for real-time tracking
+    const currentRecord = updated.find(r => isMyOvertimeRecord(r) && r.date === selectedDate);
     if (currentRecord) {
       import('../utils/supabase').then(m => m.upsertOvertimeToSupabase(currentRecord)).catch(e => console.error(e));
     }
@@ -265,8 +271,8 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
 
   // Find the record for the current selected date
   const selectedRecord = useMemo(() => {
-    return overtimeRecords.find(r => r.employeeId === user.id && r.date === selectedDate);
-  }, [overtimeRecords, user.id, selectedDate]);
+    return overtimeRecords.find(r => (r.employeeId || '').trim().toLowerCase() === cleanUserId && r.date === selectedDate);
+  }, [overtimeRecords, cleanUserId, selectedDate]);
 
   const inRadius = distance <= settings.officeRadiusMeters;
 
@@ -287,9 +293,11 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
     setIsSubmitting(true);
     setTimeout(() => {
       try {
-        const nowTime = new Date().toTimeString().split(' ')[0].slice(0, 5);
+        const nowObj = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const nowTime = `${pad(nowObj.getHours())}:${pad(nowObj.getMinutes())}`;
         let updatedRecords = [...overtimeRecords];
-        const existingIdx = updatedRecords.findIndex(r => r.employeeId === user.id && r.date === selectedDate);
+        const existingIdx = updatedRecords.findIndex(r => isMyOvertimeRecord(r) && r.date === selectedDate);
 
         if (existingIdx !== -1) {
           const current = updatedRecords[existingIdx];
@@ -332,8 +340,8 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
         } else {
           // Create new record
           const newRec: OvertimeAttendanceRecord = {
-            id: `ov_att_${user.id}_${selectedDate}`,
-            employeeId: user.id,
+            id: `ov_att_${cleanUserId}_${selectedDate}`,
+            employeeId: cleanUserId,
             employeeName: user.name,
             date: selectedDate,
             clockIn: absenType === 'masuk' ? nowTime : null,
@@ -354,7 +362,7 @@ export default function AbsenLemburHPView({ user, settings, attendance, onSaveAt
         setPhotoBase64(null);
 
         if (absenType === 'pulang') {
-          const rec = updatedRecords.find(r => r.employeeId === user.id && r.date === selectedDate);
+          const rec = updatedRecords.find(r => isMyOvertimeRecord(r) && r.date === selectedDate);
           if (rec && rec.hours === 0) {
             alert(`Absen Lembur Clock Out Berhasil Terkirim!\n\nPerhatian: Durasi lembur Anda kurang dari 2 jam. Sesuai ketentuan, lembur PPNPN baru dapat dihitung apabila melaksanakan lembur minimal 2 jam (saat ini tercatat 0 jam).`);
           } else {

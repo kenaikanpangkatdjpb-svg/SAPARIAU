@@ -91,22 +91,24 @@ export default function RekapMatrixView({ employees, attendance, leaves }: Rekap
     return list;
   }, [selectedYear, selectedMonthNum]);
 
-  // Matrix builder: [employeeId][day] -> Status / Attendance object
+  // Matrix builder: [normalizedEmployeeId][day] -> Status / Attendance object
   const attendanceMatrix = useMemo(() => {
     const matrix: { [empId: string]: { [day: number]: Attendance | null } } = {};
     
     employeesList.forEach(emp => {
-      matrix[emp.id] = {};
+      const empKey = (emp.id || '').trim().toLowerCase();
+      matrix[empKey] = {};
       daysInMonth.forEach(day => {
-        matrix[emp.id][day] = null;
+        matrix[empKey][day] = null;
       });
     });
 
     attendance.forEach(att => {
       if (att.date.startsWith(selectedMonth)) {
         const day = parseInt(att.date.split('-')[2], 10);
-        if (matrix[att.employeeId]) {
-          matrix[att.employeeId][day] = att;
+        const attKey = (att.employeeId || '').trim().toLowerCase();
+        if (matrix[attKey]) {
+          matrix[attKey][day] = att;
         }
       }
     });
@@ -230,7 +232,8 @@ export default function RekapMatrixView({ employees, attendance, leaves }: Rekap
   };
 
   const getDayStatusCell = (empId: string, day: number) => {
-    const att = attendanceMatrix[empId]?.[day];
+    const empKey = (empId || '').trim().toLowerCase();
+    const att = attendanceMatrix[empKey]?.[day];
     const dayStr = day < 10 ? `0${day}` : `${day}`;
     const dateStr = `${selectedMonth}-${dayStr}`;
     

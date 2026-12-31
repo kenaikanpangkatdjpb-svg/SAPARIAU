@@ -8,6 +8,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   setDoc,
   deleteDoc,
@@ -168,24 +169,36 @@ export const mapEmployeeFromDb = (row: any): Employee => {
   };
 };
 
-export const mapAttendanceToDb = (att: Attendance) => ({
-  id: att.id,
-  employee_id: att.employeeId || '',
-  employee_name: att.employeeName || '',
-  date: att.date || '',
-  check_in: att.checkIn ?? null,
-  check_out: att.checkOut ?? null,
-  check_in_photo: att.checkInPhoto ?? null,
-  check_out_photo: att.checkOutPhoto ?? null,
-  check_in_location: att.checkInLocation ? (typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation)) : null,
-  check_out_location: att.checkOutLocation ? (typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation)) : null,
-  check_in_address: att.checkInAddress ?? null,
-  check_out_address: att.checkOutAddress ?? null,
-  check_in_status: att.checkInStatus ?? null,
-  check_out_status: att.checkOutStatus ?? null,
-  logbook_notes: att.logbookNotes ?? null,
-  shift: att.shift ?? null
-});
+export const normalizeEmployeeId = (id?: string | null): string =>
+  (id || '').trim().toLowerCase();
+
+export const buildAttendanceDocId = (employeeId: string, date: string): string =>
+  `att_${normalizeEmployeeId(employeeId)}_${(date || '').trim()}`;
+
+export const mapAttendanceToDb = (att: Attendance) => {
+  const cleanEmpId = normalizeEmployeeId(att.employeeId);
+  const cleanDate = (att.date || '').trim();
+  const cleanId = att.id ? att.id.trim() : buildAttendanceDocId(cleanEmpId, cleanDate);
+  return {
+    id: cleanId,
+    employee_id: cleanEmpId,
+    employee_name: (att.employeeName || '').trim(),
+    date: cleanDate,
+    check_in: att.checkIn ?? null,
+    check_out: att.checkOut ?? null,
+    check_in_photo: att.checkInPhoto ?? null,
+    check_out_photo: att.checkOutPhoto ?? null,
+    check_in_location: att.checkInLocation ? (typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation)) : null,
+    check_out_location: att.checkOutLocation ? (typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation)) : null,
+    check_in_address: att.checkInAddress ?? null,
+    check_out_address: att.checkOutAddress ?? null,
+    check_in_status: att.checkInStatus ?? null,
+    check_out_status: att.checkOutStatus ?? null,
+    logbook_notes: att.logbookNotes ?? null,
+    shift: att.shift ?? null,
+    updated_at: att.updatedAt || new Date().toISOString()
+  };
+};
 
 export const mapAttendanceFromDb = (row: any): Attendance => {
   const parseJson = (val: any) => {
@@ -195,21 +208,22 @@ export const mapAttendanceFromDb = (row: any): Attendance => {
   };
   return {
     id: row.id,
-    employeeId: row.employee_id,
-    employeeName: row.employee_name,
+    employeeId: normalizeEmployeeId(row.employee_id),
+    employeeName: (row.employee_name || '').trim(),
     date: row.date,
-    checkIn: row.check_in,
-    checkOut: row.check_out,
-    checkInPhoto: row.check_in_photo,
-    checkOutPhoto: row.check_out_photo,
+    checkIn: row.check_in ?? null,
+    checkOut: row.check_out ?? null,
+    checkInPhoto: row.check_in_photo ?? null,
+    checkOutPhoto: row.check_out_photo ?? null,
     checkInLocation: parseJson(row.check_in_location),
     checkOutLocation: parseJson(row.check_out_location),
-    checkInAddress: row.check_in_address,
-    checkOutAddress: row.check_out_address,
-    checkInStatus: row.check_in_status || 'Tepat Waktu',
-    checkOutStatus: row.check_out_status,
-    logbookNotes: row.logbook_notes,
-    shift: row.shift
+    checkInAddress: row.check_in_address ?? null,
+    checkOutAddress: row.check_out_address ?? null,
+    checkInStatus: row.check_in_status ?? (row.check_in ? 'Tepat Waktu' : null),
+    checkOutStatus: row.check_out_status ?? null,
+    logbookNotes: row.logbook_notes ?? undefined,
+    shift: row.shift ?? undefined,
+    updatedAt: row.updated_at || undefined
   };
 };
 
@@ -313,12 +327,17 @@ export const isQuotaError = (err: any): boolean => {
   const msg = (err?.message || String(err || '')).toLowerCase();
   return (
     msg.includes('quota exceeded') ||
+    msg.includes('quota limit exceeded') ||
     msg.includes('free daily read units per project') ||
+    msg.includes('free daily write units per project') ||
+    msg.includes('free daily') ||
     msg.includes('resource_exhausted') ||
     msg.includes('resource-exhausted') ||
     err?.code === 'resource-exhausted'
   );
 };
+
+export const FIRESTORE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${(activeFirebaseConfig as any).projectId || 'sapariau-e99eb'}/firestore/databases/${(activeFirebaseConfig as any).firestoreDatabaseId || '(default)'}/data?openUpgradeDialog=true`;
 
 const QUOTA_STORAGE_KEY = `firebase_quota_exceeded_${(activeFirebaseConfig as any).projectId || 'default'}`;
 const getTodayStr = () => {
@@ -329,14 +348,29 @@ const getTodayStr = () => {
   }
 };
 
-// Clear any old or stuck quota flags on startup so live Firestore connection is always attempted first
-try {
-  localStorage.removeItem('firebase_firestore_quota_exceeded_date');
-  localStorage.removeItem(QUOTA_STORAGE_KEY);
-} catch {}
+// Persist daily quota state for the current Pacific day so repeated reloads stop hammering an exhausted free-tier DB
+const readPersistedQuotaFlag = (): boolean => {
+  try {
+    const storedDate = localStorage.getItem(QUOTA_STORAGE_KEY);
+    if (storedDate && storedDate === getTodayStr()) {
+      return true;
+    }
+    if (storedDate && storedDate !== getTodayStr()) {
+      localStorage.removeItem(QUOTA_STORAGE_KEY);
+      localStorage.removeItem('firebase_firestore_quota_exceeded_date');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
 
 let lastFirebaseError: string | null = null;
-let quotaExceededState = false;
+let quotaExceededState = readPersistedQuotaFlag();
+
+if (quotaExceededState) {
+  lastFirebaseError = "Batas kuota harian Firebase Firestore Free Tier telah tercapai (reset otomatis tengah malam waktu Pasifik / sekitar 15:00 WIB).";
+}
 
 export const isFirebaseQuotaExceeded = (): boolean => quotaExceededState;
 export const setFirebaseQuotaExceeded = (val: boolean) => {
@@ -385,16 +419,15 @@ export const checkFirebaseConnection = async (forceResetQuota: boolean = false):
     if (forceResetQuota) {
       setFirebaseQuotaExceeded(false);
       lastFirebaseError = null;
+    } else if (quotaExceededState) {
+      return false;
     }
-    try {
-      localStorage.removeItem('firebase_firestore_quota_exceeded_date');
-      localStorage.removeItem(QUOTA_STORAGE_KEY);
-    } catch {}
 
-    const docRef = doc(db, 'ppnpn_settings', 'health_check');
-    const pingPromise = setDoc(docRef, { ping: true, timestamp: Date.now() }, { merge: true });
+    // Use a single lightweight server read instead of writing a health_check document
+    const docRef = doc(db, 'ppnpn_settings', 'current_settings');
+    const pingPromise = getDocFromServer(docRef);
     const timeoutPromise = new Promise<never>((_, reject) => 
-      setTimeout(() => reject(new Error('Koneksi ke Firebase Firestore timed out (4s)')), 4000)
+      setTimeout(() => reject(new Error('Koneksi ke Firebase Firestore timed out (5s)')), 5000)
     );
     await Promise.race([pingPromise, timeoutPromise]);
 
@@ -404,13 +437,54 @@ export const checkFirebaseConnection = async (forceResetQuota: boolean = false):
   } catch (e: any) {
     if (isQuotaError(e)) {
       setFirebaseQuotaExceeded(true);
-      lastFirebaseError = "Batas kuota harian Firebase Firestore Free Tier telah tercapai. Sistem otomatis beroperasi dalam mode offline lokal.";
-      console.warn("[Firebase] Kuota harian Firestore tercapai saat uji koneksi. Beralih ke cache lokal.");
+      lastFirebaseError = "Batas kuota harian Firebase Firestore Free Tier telah tercapai (reset otomatis tengah malam waktu Pasifik / sekitar 15:00 WIB).";
+      console.warn(`[Firebase] Kuota harian Firestore tercapai. Detail: ${FIRESTORE_CONSOLE_UPGRADE_URL}`);
+      return false;
+    }
+    const msg = (e?.message || '').toLowerCase();
+    if (msg.includes('the client is offline')) {
+      lastFirebaseError = "Perangkat sedang offline atau kuota harian Firestore telah tercapai. Data tetap tersimpan secara lokal.";
+      console.warn("[Firebase] Client sedang offline saat uji koneksi:", e?.message || e);
       return false;
     }
     console.warn("Pemeriksaan koneksi Firebase gagal:", e?.message || e);
     lastFirebaseError = e?.message || "Gagal terhubung ke Firebase Firestore.";
     return false;
+  }
+};
+
+export const testFirestoreConnection = async (): Promise<boolean> => {
+  if (quotaExceededState) {
+    return false;
+  }
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error: any) {
+    if (isQuotaError(error)) {
+      setFirebaseQuotaExceeded(true);
+      lastFirebaseError = "Batas kuota harian Firebase Firestore Free Tier telah tercapai (reset otomatis tengah malam waktu Pasifik / sekitar 15:00 WIB).";
+      console.warn(`[Firebase] Kuota harian Firestore tercapai. Sistem berjalan dengan cache lokal. Upgrade/cek database: ${FIRESTORE_CONSOLE_UPGRADE_URL}`);
+      return false;
+    }
+    const code = String(error?.code || '').toLowerCase();
+    const message = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+    if (code === 'invalid-api-key' || code === 'not-found' || message.includes('invalid api key') || message.includes('project not found')) {
+      console.error("Konfigurasi Firebase tidak valid:", error?.message || error);
+      lastFirebaseError = "Konfigurasi Firebase tidak valid. Periksa firebase-applet-config.json.";
+      return false;
+    }
+    if (message.includes('the client is offline')) {
+      // Firestore Web SDK also reports 'the client is offline' when offline or when a quota-rejected stream cannot connect
+      const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      lastFirebaseError = isBrowserOffline
+        ? "Perangkat sedang tidak terhubung ke internet. Aplikasi berjalan dalam mode lokal."
+        : "Koneksi ke Firebase Firestore tertunda atau batas kuota harian tercapai. Aplikasi tetap berjalan dengan data lokal.";
+      console.warn("[Firebase] Firestore offline notice:", error?.message || error);
+      return false;
+    }
+    // Non-offline errors (e.g. missing test doc or permission) still confirm server reachability
+    return true;
   }
 };
 
@@ -625,28 +699,277 @@ export const upsertEmployeeToFirebase = async (employee: Employee, throwOnError 
   }
 };
 
-export const upsertAttendanceToFirebase = async (att: Attendance, throwOnError = false): Promise<boolean> => {
+const PENDING_ATTENDANCE_QUEUE_KEY = 'ppnpn_pending_attendance_writes';
+
+export interface AttendanceSaveResult {
+  success: boolean;
+  syncedToCloud: boolean;
+  queued?: boolean;
+  quotaExceeded?: boolean;
+  error?: string;
+}
+
+interface PendingAttendanceWrite {
+  docId: string;
+  eventType: 'masuk' | 'pulang';
+  payload: Record<string, any>;
+  employeeId: string;
+  employeeName: string;
+  date: string;
+  createdAt: string;
+}
+
+const readPendingQueue = (): PendingAttendanceWrite[] => {
   try {
-    const payload = mapAttendanceToDb(att);
-    console.log(`[Firebase] Saving attendance ${att.id} to Firestore...`, {
-      employee: att.employeeName,
-      date: att.date,
-      checkIn: att.checkIn,
-      checkOut: att.checkOut
-    });
-    await setDoc(doc(db, 'ppnpn_attendance', att.id), payload, { merge: true });
-    console.log(`[Firebase] Attendance ${att.id} successfully saved to Firestore!`);
+    const raw = localStorage.getItem(PENDING_ATTENDANCE_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writePendingQueue = (items: PendingAttendanceWrite[]) => {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(PENDING_ATTENDANCE_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_ATTENDANCE_QUEUE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // If localStorage is tight, drop heavy base64 photos only after keeping most recent 10 entries
+    try {
+      const trimmed = items.slice(-10).map(item => ({
+        ...item,
+        payload: {
+          ...item.payload,
+          check_in_photo: item.payload.check_in_photo && String(item.payload.check_in_photo).length > 40000 ? null : item.payload.check_in_photo,
+          check_out_photo: item.payload.check_out_photo && String(item.payload.check_out_photo).length > 40000 ? null : item.payload.check_out_photo
+        }
+      }));
+      localStorage.setItem(PENDING_ATTENDANCE_QUEUE_KEY, JSON.stringify(trimmed));
+    } catch {}
+  }
+};
+
+const enqueuePendingAttendance = (item: PendingAttendanceWrite) => {
+  const queue = readPendingQueue().filter(
+    q => !(q.docId === item.docId && q.eventType === item.eventType)
+  );
+  queue.push(item);
+  writePendingQueue(queue);
+};
+
+const removePendingAttendance = (docId: string, eventType: 'masuk' | 'pulang') => {
+  const queue = readPendingQueue().filter(
+    q => !(q.docId === docId && q.eventType === eventType)
+  );
+  writePendingQueue(queue);
+};
+
+export const getPendingAttendanceCount = (): number => readPendingQueue().length;
+
+export const getAttendanceDocFromFirebase = async (docId: string): Promise<Attendance | null> => {
+  if (!docId || quotaExceededState) return null;
+  try {
+    const snap = await getDoc(doc(db, 'ppnpn_attendance', docId));
+    if (!snap.exists()) return null;
+    return mapAttendanceFromDb({ id: snap.id, ...snap.data() });
+  } catch (e: any) {
+    if (isQuotaError(e)) {
+      setFirebaseQuotaExceeded(true);
+    }
+    return null;
+  }
+};
+
+/**
+ * Saves ONLY the fields relevant to the specific attendance event ('masuk' or 'pulang')
+ * using Firestore merge: true so a Clock Out can NEVER erase an existing Clock In (and vice versa),
+ * strictly attributed to the authenticated PPNPN's normalized employee_id & employee_name.
+ */
+export const saveAttendanceEventToFirebase = async (
+  att: Attendance,
+  eventType: 'masuk' | 'pulang',
+  timeoutMs = 10000
+): Promise<AttendanceSaveResult> => {
+  const cleanEmpId = normalizeEmployeeId(att.employeeId);
+  const cleanName = (att.employeeName || '').trim();
+  const cleanDate = (att.date || '').trim();
+  if (!cleanEmpId || !cleanDate) {
+    return {
+      success: false,
+      syncedToCloud: false,
+      error: 'ID pegawai atau tanggal presensi tidak valid.'
+    };
+  }
+  const docId = att.id ? att.id.trim() : buildAttendanceDocId(cleanEmpId, cleanDate);
+  const nowIso = new Date().toISOString();
+
+  const payload: Record<string, any> = {
+    id: docId,
+    employee_id: cleanEmpId,
+    employee_name: cleanName,
+    date: cleanDate,
+    updated_at: nowIso
+  };
+
+  if (eventType === 'masuk') {
+    payload.check_in = att.checkIn ?? null;
+    payload.check_in_photo = att.checkInPhoto ?? null;
+    payload.check_in_location = att.checkInLocation
+      ? (typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation))
+      : null;
+    payload.check_in_address = att.checkInAddress ?? null;
+    payload.check_in_status = att.checkInStatus ?? 'Tepat Waktu';
+    if (att.logbookNotes !== undefined && att.logbookNotes !== '') {
+      payload.logbook_notes = att.logbookNotes;
+    }
+    if (att.shift !== undefined) {
+      payload.shift = att.shift;
+    }
+  } else {
+    payload.check_out = att.checkOut ?? null;
+    payload.check_out_photo = att.checkOutPhoto ?? null;
+    payload.check_out_location = att.checkOutLocation
+      ? (typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation))
+      : null;
+    payload.check_out_address = att.checkOutAddress ?? null;
+    payload.check_out_status = att.checkOutStatus ?? 'Tepat Waktu';
+    if (att.shift !== undefined) {
+      payload.shift = att.shift;
+    }
+  }
+
+  // Always queue before network write so offline/dropped mobile connections never lose attendance
+  const pendingItem: PendingAttendanceWrite = {
+    docId,
+    eventType,
+    payload,
+    employeeId: cleanEmpId,
+    employeeName: cleanName,
+    date: cleanDate,
+    createdAt: nowIso
+  };
+  enqueuePendingAttendance(pendingItem);
+
+  if (quotaExceededState) {
+    return {
+      success: true,
+      syncedToCloud: false,
+      queued: true,
+      quotaExceeded: true,
+      error: 'Batas kuota harian Firebase Firestore tercapai. Presensi tersimpan di antrean perangkat dan otomatis disinkronkan saat kuota reset.'
+    };
+  }
+
+  const path = `ppnpn_attendance/${docId}`;
+  try {
+    const writePromise = setDoc(doc(db, 'ppnpn_attendance', docId), payload, { merge: true });
+    let timedOut = false;
+    const result = await Promise.race([
+      writePromise.then(() => 'ok' as const),
+      new Promise<'timeout'>(resolve => setTimeout(() => { timedOut = true; resolve('timeout'); }, timeoutMs))
+    ]);
+
+    if (result === 'ok') {
+      removePendingAttendance(docId, eventType);
+      setFirebaseQuotaExceeded(false);
+      lastFirebaseError = null;
+      return { success: true, syncedToCloud: true };
+    }
+
+    // Wait-timeout: keep in pending queue and still resolve write in background
+    if (timedOut) {
+      writePromise
+        .then(() => {
+          removePendingAttendance(docId, eventType);
+          setFirebaseQuotaExceeded(false);
+        })
+        .catch((bgErr: any) => {
+          if (isQuotaError(bgErr)) {
+            setFirebaseQuotaExceeded(true);
+          }
+          handleFirestoreError(bgErr, OperationType.WRITE, path);
+        });
+      return {
+        success: true,
+        syncedToCloud: false,
+        queued: true,
+        error: 'Koneksi lambat; presensi masuk antrean sinkronisasi otomatis.'
+      };
+    }
+    return { success: true, syncedToCloud: false, queued: true };
+  } catch (e: any) {
+    if (isQuotaError(e)) {
+      setFirebaseQuotaExceeded(true);
+      lastFirebaseError = 'Batas kuota harian Firebase Firestore tercapai. Presensi masuk antrean sinkronisasi otomatis.';
+      return {
+        success: true,
+        syncedToCloud: false,
+        queued: true,
+        quotaExceeded: true,
+        error: lastFirebaseError
+      };
+    }
+    handleFirestoreError(e, OperationType.WRITE, path);
+    return {
+      success: false,
+      syncedToCloud: false,
+      queued: true,
+      error: e?.message || String(e)
+    };
+  }
+};
+
+export const flushPendingAttendanceQueue = async (): Promise<{ flushed: number; remaining: number }> => {
+  const queue = readPendingQueue();
+  if (queue.length === 0 || quotaExceededState) return { flushed: 0, remaining: queue.length };
+  let flushed = 0;
+  for (const item of queue) {
+    try {
+      const writePromise = setDoc(doc(db, 'ppnpn_attendance', item.docId), item.payload, { merge: true });
+      const res = await Promise.race([
+        writePromise.then(() => 'ok' as const),
+        new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 6000))
+      ]);
+      if (res === 'ok') {
+        removePendingAttendance(item.docId, item.eventType);
+        flushed++;
+      } else {
+        break; // Still offline/slow, stop retrying the rest for now
+      }
+    } catch (e: any) {
+      if (isQuotaError(e)) {
+        setFirebaseQuotaExceeded(true);
+      } else {
+        handleFirestoreError(e, OperationType.WRITE, `ppnpn_attendance/${item.docId}`);
+      }
+      break;
+    }
+  }
+  return { flushed, remaining: readPendingQueue().length };
+};
+
+export const upsertAttendanceToFirebase = async (att: Attendance, throwOnError = false): Promise<boolean> => {
+  const cleanEmpId = normalizeEmployeeId(att.employeeId);
+  const docId = att.id ? att.id.trim() : buildAttendanceDocId(cleanEmpId, att.date);
+  try {
+    const payload = mapAttendanceToDb({ ...att, id: docId, employeeId: cleanEmpId });
+    await setDoc(doc(db, 'ppnpn_attendance', docId), payload, { merge: true });
+    setFirebaseQuotaExceeded(false);
     return true;
   } catch (e: any) {
     if (isQuotaError(e)) {
       setFirebaseQuotaExceeded(true);
-      lastFirebaseError = "Batas kuota Firestore tercapai. Data tersimpan di penyimpanan lokal.";
-      console.warn(`[Firebase] Kuota Firestore tercapai saat menyimpan absensi ${att.id}. Tersimpan di penyimpanan lokal.`);
-      return true;
+      lastFirebaseError = "Batas kuota Firestore tercapai. Data belum tersimpan ke server cloud.";
+      console.warn(`[Firebase] Kuota Firestore tercapai saat menyimpan absensi ${docId}.`);
+      return false;
     }
-    console.error(`[Firebase] Gagal memperbarui absensi ${att.id} ke Firebase:`, e?.message || e);
+    console.error(`[Firebase] Gagal memperbarui absensi ${docId} ke Firebase:`, e?.message || e);
     if (throwOnError) {
-      handleFirestoreError(e, OperationType.WRITE, `ppnpn_attendance/${att.id}`);
+      handleFirestoreError(e, OperationType.WRITE, `ppnpn_attendance/${docId}`);
       throw new Error(e?.message || String(e));
     }
     return false;
@@ -854,6 +1177,9 @@ export const subscribeToAttendanceFromFirebase = (
   callback: (records: Attendance[], isFromCache: boolean) => void,
   onError?: (err: any) => void
 ) => {
+  if (quotaExceededState) {
+    return () => {};
+  }
   try {
     const q = collection(db, 'ppnpn_attendance');
     return onSnapshot(q, (snap) => {
@@ -892,6 +1218,9 @@ export const subscribeToEmployeesFromFirebase = (
   callback: (emps: Employee[], isFromCache: boolean) => void,
   onError?: (err: any) => void
 ) => {
+  if (quotaExceededState) {
+    return () => {};
+  }
   try {
     return onSnapshot(collection(db, 'ppnpn_employees'), (snap) => {
       const isFromCache = snap.metadata.fromCache;
@@ -969,6 +1298,9 @@ export const subscribeToDeletedEmployeesFromFirebase = (
   callback: (deletedIds: string[], isFromCache: boolean) => void,
   onError?: (err: any) => void
 ) => {
+  if (quotaExceededState) {
+    return () => {};
+  }
   try {
     return onSnapshot(doc(db, 'ppnpn_settings', 'deleted_records'), (snap) => {
       const isFromCache = snap.metadata.fromCache;

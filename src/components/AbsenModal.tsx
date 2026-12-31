@@ -8,7 +8,7 @@ interface AbsenModalProps {
   type: 'masuk' | 'pulang';
   settings: OfficeSettings;
   onClose: () => void;
-  onSubmit: (attendanceData: Partial<Attendance>) => Promise<any> | void;
+  onSubmit: (attendanceData: Partial<Attendance> & { eventType?: 'masuk' | 'pulang' }) => Promise<any> | void;
   todayAttendance?: Attendance | null;
 }
 
@@ -166,7 +166,6 @@ export default function AbsenModal({ user, type, settings, onClose, onSubmit, to
   };
 
   const triggerCameraInput = () => {
-    alert("Setiap PPNPN wajib melakukan swafoto menggunakan kamera HP.");
     fileInputRef.current?.click();
   };
 
@@ -190,7 +189,11 @@ export default function AbsenModal({ user, type, settings, onClose, onSubmit, to
     setIsUploading(true);
     
     try {
-      const fileName = `absen_${type}_${user.id}_${new Date().toISOString().slice(0, 10)}.jpg`;
+      const now = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const localTodayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+      const cleanUserId = (user.id || '').trim().toLowerCase();
+      const fileName = `absen_${type}_${cleanUserId}_${localTodayStr}.jpg`;
       const photoUrl = await uploadImageToDrive(photoBase64, fileName);
       
       const checkInStatus = (): 'Tepat Waktu' | 'Terlambat' => {
@@ -217,23 +220,15 @@ export default function AbsenModal({ user, type, settings, onClose, onSubmit, to
         return 'Tepat Waktu';
       };
 
-      const nowTime = new Date().toTimeString().split(' ')[0].slice(0, 5);
-
-      const getLocalDateString = () => {
-        const d = new Date();
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${year}-${month}-${day}`;
-      };
-
-      const todayStr = getLocalDateString();
+      const nowTime = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+      const todayStr = localTodayStr;
       const targetDate = (type === 'pulang' && todayAttendance && todayAttendance.date)
         ? (isSecurity ? todayAttendance.date : (todayAttendance.date === todayStr ? todayAttendance.date : todayStr))
         : todayStr;
 
-      const attendanceRecord: Partial<Attendance> = {
+      const attendanceRecord: Partial<Attendance> & { eventType: 'masuk' | 'pulang' } = {
         date: targetDate,
+        eventType: type,
         ...(type === 'masuk' ? {
           checkIn: nowTime,
           checkInPhoto: photoUrl,
@@ -291,7 +286,7 @@ export default function AbsenModal({ user, type, settings, onClose, onSubmit, to
         <input 
           type="file"
           accept="image/*"
-          capture="environment"
+          capture="user"
           ref={fileInputRef}
           onChange={handleFileChange}
           className="hidden"
@@ -484,10 +479,10 @@ export default function AbsenModal({ user, type, settings, onClose, onSubmit, to
             <div className="bg-amber-50 border border-amber-200/60 rounded-xl p-3 text-center space-y-1 select-none">
               <p className="text-[10.5px] font-black text-amber-800 uppercase tracking-wider flex items-center justify-center gap-1">
                 <Camera className="w-3.5 h-3.5 text-amber-600" />
-                Wajib Menggunakan Kamera HP
+                Foto Kehadiran (HP / Laptop)
               </p>
               <p className="text-[10px] text-amber-700 font-medium leading-relaxed">
-                Anda wajib melakukan foto langsung menggunakan kamera HP saat Clock In maupun Clock Out.
+                Ambil swafoto langsung dengan kamera HP atau pilih foto kehadiran dari perangkat laptop saat Clock In maupun Clock Out.
               </p>
             </div>
 

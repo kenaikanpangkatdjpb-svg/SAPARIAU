@@ -126,7 +126,7 @@ export default function Sidebar({
       className={`bg-[#0B1A30] text-white flex flex-col select-none h-screen overflow-y-auto shrink-0 border-r border-slate-800 transition-all duration-300 ease-in-out z-50
         fixed inset-y-0 left-0 ${isDrawerOnly ? '' : 'lg:static lg:translate-x-0'}
         ${isOpen 
-          ? 'translate-x-0 w-72 sm:w-80 shadow-2xl' 
+          ? 'translate-x-0 ' + (isDrawerOnly ? 'w-72 sm:w-80 shadow-2xl' : 'w-72 sm:w-80 lg:w-64 shadow-2xl lg:shadow-none')
           : '-translate-x-full ' + (isDrawerOnly ? 'w-72 sm:w-80' : 'lg:-ml-64 w-64 lg:w-64 lg:border-r-0')
         }`}
     >
