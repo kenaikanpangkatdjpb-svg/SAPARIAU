@@ -1019,8 +1019,13 @@ export const uploadImageToDrive = async (base64Image: string, fileName: string):
   }
 };
 
-// Function to compress base64 image to prevent QuotaExceededError in localStorage
-export const compressImage = (base64Str: string, maxWidth = 320, maxHeight = 320): Promise<string> => {
+// Function to compress base64 image aggressively to keep Firestore documents & localStorage ultra-light
+export const compressImage = (
+  base64Str: string,
+  maxWidth = 240,
+  maxHeight = 240,
+  maxBytes = 14000
+): Promise<string> => {
   return new Promise((resolve) => {
     if (!base64Str || !base64Str.startsWith('data:image')) {
       resolve(base64Str);
@@ -1029,34 +1034,50 @@ export const compressImage = (base64Str: string, maxWidth = 320, maxHeight = 320
     const img = new Image();
     img.src = base64Str;
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      let width = img.width;
-      let height = img.height;
+      const renderAtSize = (mw: number, mh: number, quality: number): string | null => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
 
-      if (width > height) {
-        if (width > maxWidth) {
-          height = Math.round((height * maxWidth) / width);
-          width = maxWidth;
+        if (width > height) {
+          if (width > mw) {
+            height = Math.round((height * mw) / width);
+            width = mw;
+          }
+        } else {
+          if (height > mh) {
+            width = Math.round((width * mh) / height);
+            height = mh;
+          }
         }
-      } else {
-        if (height > maxHeight) {
-          width = Math.round((width * maxHeight) / height);
-          height = maxHeight;
+
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', quality);
+      };
+
+      const qualities = [0.48, 0.38, 0.3, 0.22];
+      let best = base64Str;
+      for (const q of qualities) {
+        const candidate = renderAtSize(maxWidth, maxHeight, q);
+        if (!candidate) break;
+        best = candidate;
+        if (candidate.length <= maxBytes) {
+          resolve(candidate);
+          return;
         }
       }
 
-      canvas.width = width;
-      canvas.height = height;
-
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        // Export as JPEG with 0.6 quality
-        const compressed = canvas.toDataURL('image/jpeg', 0.6);
-        resolve(compressed);
-      } else {
-        resolve(base64Str);
+      // Final compact fallback at 180px if photo is highly detailed
+      const tiny = renderAtSize(180, 180, 0.28);
+      if (tiny && tiny.length < best.length) {
+        best = tiny;
       }
+      resolve(best);
     };
     img.onerror = () => {
       resolve(base64Str);

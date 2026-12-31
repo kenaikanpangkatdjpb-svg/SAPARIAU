@@ -438,7 +438,17 @@ export default function App() {
           });
 
           const today = getLocalDateStr();
-          // Firestore database is the authoritative source of truth
+          const cutoffDateObj = new Date();
+          cutoffDateObj.setDate(cutoffDateObj.getDate() - 90);
+          const cutoffStr = getLocalDateStr(cutoffDateObj);
+
+          // Keep older cached records outside the 90-day live sync window so history remains intact locally
+          prev.filter(a => a.date && a.date < cutoffStr && !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
+            const k = getKey(a);
+            if (a.employeeId && a.date) map.set(k, a);
+          });
+
+          // Firestore database is the authoritative source of truth for the recent 90-day window
           dbAtt.filter(a => !isNonPpnpn(a.employeeId, a.employeeName)).forEach(a => {
             const k = getKey(a);
             const prevItem = prevMap.get(k);

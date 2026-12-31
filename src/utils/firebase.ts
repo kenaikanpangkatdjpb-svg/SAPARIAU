@@ -179,25 +179,34 @@ export const mapAttendanceToDb = (att: Attendance) => {
   const cleanEmpId = normalizeEmployeeId(att.employeeId);
   const cleanDate = (att.date || '').trim();
   const cleanId = att.id ? att.id.trim() : buildAttendanceDocId(cleanEmpId, cleanDate);
-  return {
+  const payload: Record<string, any> = {
     id: cleanId,
     employee_id: cleanEmpId,
     employee_name: (att.employeeName || '').trim(),
     date: cleanDate,
     check_in: att.checkIn ?? null,
     check_out: att.checkOut ?? null,
-    check_in_photo: att.checkInPhoto ?? null,
-    check_out_photo: att.checkOutPhoto ?? null,
-    check_in_location: att.checkInLocation ? (typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation)) : null,
-    check_out_location: att.checkOutLocation ? (typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation)) : null,
-    check_in_address: att.checkInAddress ?? null,
-    check_out_address: att.checkOutAddress ?? null,
     check_in_status: att.checkInStatus ?? null,
     check_out_status: att.checkOutStatus ?? null,
-    logbook_notes: att.logbookNotes ?? null,
-    shift: att.shift ?? null,
     updated_at: att.updatedAt || new Date().toISOString()
   };
+  const inPhoto = compactCloudPhoto(att.checkInPhoto);
+  if (inPhoto) payload.check_in_photo = inPhoto;
+  const outPhoto = compactCloudPhoto(att.checkOutPhoto);
+  if (outPhoto) payload.check_out_photo = outPhoto;
+  if (att.checkInLocation) {
+    payload.check_in_location = typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation);
+  }
+  if (att.checkOutLocation) {
+    payload.check_out_location = typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation);
+  }
+  const inAddr = compactAddress(att.checkInAddress);
+  if (inAddr) payload.check_in_address = inAddr;
+  const outAddr = compactAddress(att.checkOutAddress);
+  if (outAddr) payload.check_out_address = outAddr;
+  if (att.logbookNotes) payload.logbook_notes = att.logbookNotes.slice(0, 500);
+  if (att.shift) payload.shift = att.shift;
+  return payload;
 };
 
 export const mapAttendanceFromDb = (row: any): Attendance => {
@@ -386,6 +395,66 @@ export const setFirebaseQuotaExceeded = (val: boolean) => {
 };
 export const getLastFirebaseError = (): string | null => lastFirebaseError;
 
+const MAX_INLINE_PHOTO_CHARS = 24000;
+const MAX_CACHE_PHOTO_CHARS = 8000;
+const MAX_ADDRESS_CHARS = 220;
+const ATTENDANCE_LIVE_WINDOW_DAYS = 90;
+
+export const getRecentDateCutoffStr = (days = ATTENDANCE_LIVE_WINDOW_DAYS): string => {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+const compactCloudPhoto = (photo?: string | null): string | null => {
+  if (!photo || typeof photo !== 'string') return null;
+  if (photo.startsWith('data:image') && photo.length > MAX_INLINE_PHOTO_CHARS) {
+    console.warn(`[Firebase] Foto inline (${photo.length} chars) melebihi batas hemat database (${MAX_INLINE_PHOTO_CHARS}). Konfigurasikan Google Drive URL untuk penyimpanan foto.`);
+    return null;
+  }
+  return photo;
+};
+
+const compactAddress = (addr?: string | null): string | null => {
+  if (!addr || typeof addr !== 'string') return null;
+  const normalized = addr.replace(/\s+/g, ' ').trim();
+  return normalized.length > MAX_ADDRESS_CHARS ? normalized.slice(0, MAX_ADDRESS_CHARS) : normalized;
+};
+
+const stripInlinePhotosForCache = (items: Attendance[]): Attendance[] =>
+  items.map(att => ({
+    ...att,
+    checkInPhoto: att.checkInPhoto && att.checkInPhoto.startsWith('data:image') && att.checkInPhoto.length > MAX_CACHE_PHOTO_CHARS ? null : att.checkInPhoto,
+    checkOutPhoto: att.checkOutPhoto && att.checkOutPhoto.startsWith('data:image') && att.checkOutPhoto.length > MAX_CACHE_PHOTO_CHARS ? null : att.checkOutPhoto
+  }));
+
+const stripInlinePhotosDeep = (value: any): any => {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image') && value.length > 1000) {
+      return '';
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripInlinePhotosDeep);
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = stripInlinePhotosDeep(v);
+    }
+    return out;
+  }
+  return value;
+};
+
+const isMissingIndexError = (err: any): boolean => {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index') || msg.includes('no index');
+};
+
 const getLocalCache = <T>(key: string, fallback: T): T => {
   try {
     const val = localStorage.getItem(key);
@@ -401,9 +470,9 @@ const setLocalCache = <T>(key: string, val: T): void => {
   } catch {}
 };
 
-// Memory cache with TTL to prevent redundant Firestore bulk reads
+// Memory cache with 15-min TTL to prevent redundant Firestore bulk reads across reloads
 const readCacheTimestamps: Record<string, number> = {};
-const READ_CACHE_TTL_MS = 5 * 60 * 1000; // 5 menit cache per sesi/tab
+const READ_CACHE_TTL_MS = 15 * 60 * 1000;
 
 const isCacheValid = (key: string): boolean => {
   const ts = readCacheTimestamps[key];
@@ -527,8 +596,18 @@ export const getAttendanceFromFirebase = async (force: boolean = false): Promise
     return getLocalCache<Attendance[]>('ppnpn_attendance', []);
   }
   try {
-    const q = collection(db, 'ppnpn_attendance');
-    const snap = await getDocs(q);
+    const cutoff = getRecentDateCutoffStr();
+    let snap;
+    try {
+      const q = query(collection(db, 'ppnpn_attendance'), where('date', '>=', cutoff));
+      snap = await getDocs(q);
+    } catch (indexErr: any) {
+      if (isMissingIndexError(indexErr)) {
+        snap = await getDocs(collection(db, 'ppnpn_attendance'));
+      } else {
+        throw indexErr;
+      }
+    }
     markCacheFetched('attendance');
     if (snap.empty) return [];
     return snap.docs
@@ -554,7 +633,7 @@ export const getLeavesFromFirebase = async (force: boolean = false): Promise<Lea
     return getLocalCache<LeaveRequest[]>('ppnpn_leaves', []);
   }
   try {
-    const q = query(collection(db, 'ppnpn_leaves'), limit(200));
+    const q = query(collection(db, 'ppnpn_leaves'), limit(100));
     const snap = await getDocs(q);
     markCacheFetched('leaves');
     if (snap.empty) return [];
@@ -581,7 +660,7 @@ export const getLogbooksFromFirebase = async (force: boolean = false): Promise<L
     return getLocalCache<Logbook[]>('ppnpn_logbooks', []);
   }
   try {
-    const q = query(collection(db, 'ppnpn_logbooks'), limit(300));
+    const q = query(collection(db, 'ppnpn_logbooks'), limit(100));
     const snap = await getDocs(q);
     markCacheFetched('logbooks');
     if (snap.empty) return [];
@@ -632,7 +711,7 @@ export const getOvertimeFromFirebase = async (force: boolean = false): Promise<a
     return getLocalCache<any[]>('overtime_attendance_records', []);
   }
   try {
-    const q = query(collection(db, 'ppnpn_overtime_records'), limit(200));
+    const q = query(collection(db, 'ppnpn_overtime_records'), limit(100));
     const snap = await getDocs(q);
     markCacheFetched('overtime');
     if (snap.empty) return [];
@@ -816,26 +895,34 @@ export const saveAttendanceEventToFirebase = async (
   };
 
   if (eventType === 'masuk') {
-    payload.check_in = att.checkIn ?? null;
-    payload.check_in_photo = att.checkInPhoto ?? null;
-    payload.check_in_location = att.checkInLocation
-      ? (typeof att.checkInLocation === 'string' ? att.checkInLocation : JSON.stringify(att.checkInLocation))
-      : null;
-    payload.check_in_address = att.checkInAddress ?? null;
+    if (att.checkIn !== undefined && att.checkIn !== null) payload.check_in = att.checkIn;
+    const compactPhoto = compactCloudPhoto(att.checkInPhoto);
+    if (compactPhoto) payload.check_in_photo = compactPhoto;
+    if (att.checkInLocation) {
+      payload.check_in_location = typeof att.checkInLocation === 'string'
+        ? att.checkInLocation
+        : JSON.stringify(att.checkInLocation);
+    }
+    const addr = compactAddress(att.checkInAddress);
+    if (addr) payload.check_in_address = addr;
     payload.check_in_status = att.checkInStatus ?? 'Tepat Waktu';
     if (att.logbookNotes !== undefined && att.logbookNotes !== '') {
-      payload.logbook_notes = att.logbookNotes;
+      payload.logbook_notes = att.logbookNotes.slice(0, 500);
     }
     if (att.shift !== undefined) {
       payload.shift = att.shift;
     }
   } else {
-    payload.check_out = att.checkOut ?? null;
-    payload.check_out_photo = att.checkOutPhoto ?? null;
-    payload.check_out_location = att.checkOutLocation
-      ? (typeof att.checkOutLocation === 'string' ? att.checkOutLocation : JSON.stringify(att.checkOutLocation))
-      : null;
-    payload.check_out_address = att.checkOutAddress ?? null;
+    if (att.checkOut !== undefined && att.checkOut !== null) payload.check_out = att.checkOut;
+    const compactPhoto = compactCloudPhoto(att.checkOutPhoto);
+    if (compactPhoto) payload.check_out_photo = compactPhoto;
+    if (att.checkOutLocation) {
+      payload.check_out_location = typeof att.checkOutLocation === 'string'
+        ? att.checkOutLocation
+        : JSON.stringify(att.checkOutLocation);
+    }
+    const addr = compactAddress(att.checkOutAddress);
+    if (addr) payload.check_out_address = addr;
     payload.check_out_status = att.checkOutStatus ?? 'Tepat Waktu';
     if (att.shift !== undefined) {
       payload.shift = att.shift;
@@ -1159,7 +1246,19 @@ export const deleteEmployeeFromFirebase = async (id: string, name?: string): Pro
 export const upsertOvertimeToFirebase = async (rec: any, throwOnError = false): Promise<boolean> => {
   try {
     if (!rec || !rec.id) return false;
-    await setDoc(doc(db, 'ppnpn_overtime_records', rec.id), rec, { merge: true });
+    const compactRec: Record<string, any> = {
+      ...rec,
+      clockInPhoto: compactCloudPhoto(rec.clockInPhoto),
+      clockOutPhoto: compactCloudPhoto(rec.clockOutPhoto),
+      clockInAddress: compactAddress(rec.clockInAddress),
+      clockOutAddress: compactAddress(rec.clockOutAddress)
+    };
+    Object.keys(compactRec).forEach(k => {
+      if (compactRec[k] === null || compactRec[k] === undefined) {
+        delete compactRec[k];
+      }
+    });
+    await setDoc(doc(db, 'ppnpn_overtime_records', rec.id), compactRec, { merge: true });
     return true;
   } catch (e: any) {
     if (isQuotaError(e)) {
@@ -1180,9 +1279,14 @@ export const subscribeToAttendanceFromFirebase = (
   if (quotaExceededState) {
     return () => {};
   }
-  try {
-    const q = collection(db, 'ppnpn_attendance');
-    return onSnapshot(q, (snap) => {
+  let innerUnsub: (() => void) | null = null;
+  let cancelled = false;
+
+  const attachListener = (useDateFilter: boolean) => {
+    const q = useDateFilter
+      ? query(collection(db, 'ppnpn_attendance'), where('date', '>=', getRecentDateCutoffStr()))
+      : collection(db, 'ppnpn_attendance');
+    innerUnsub = onSnapshot(q, (snap) => {
       const isFromCache = snap.metadata.fromCache;
       if (!isFromCache) {
         setFirebaseQuotaExceeded(false);
@@ -1191,19 +1295,32 @@ export const subscribeToAttendanceFromFirebase = (
         const list = snap.docs
           .map(doc => mapAttendanceFromDb({ id: doc.id, ...doc.data() }))
           .filter(att => !isNonPpnpn(att.employeeId, att.employeeName));
-        setLocalCache('ppnpn_attendance', list);
+        setLocalCache('ppnpn_attendance', stripInlinePhotosForCache(list));
         markCacheFetched('attendance');
         callback(list, isFromCache);
       } else {
         callback([], isFromCache);
       }
     }, (error) => {
+      if (useDateFilter && isMissingIndexError(error) && !cancelled) {
+        try { innerUnsub?.(); } catch {}
+        attachListener(false);
+        return;
+      }
       console.warn("[Firebase] onSnapshot attendance error:", error?.message || error);
       if (isQuotaError(error)) {
         setFirebaseQuotaExceeded(true);
       }
       if (onError) onError(error);
     });
+  };
+
+  try {
+    attachListener(true);
+    return () => {
+      cancelled = true;
+      try { innerUnsub?.(); } catch {}
+    };
   } catch (err) {
     console.warn("[Firebase] subscribeToAttendanceFromFirebase caught error:", err);
     if (isQuotaError(err)) {
@@ -1483,6 +1600,15 @@ export const saveBackupSnapshotToFirebase = async (
 ): Promise<{ success: boolean; id?: string; error?: string }> => {
   try {
     const id = `snapshot_${Date.now()}`;
+    // Strip heavy inline base64 photos from cloud backup snapshots to stay compact and well under Firestore's 1MB limit
+    const compactPkg = stripInlinePhotosDeep(pkg);
+    const dataJson = JSON.stringify(compactPkg);
+    if (dataJson.length > 850000) {
+      return {
+        success: false,
+        error: 'Ukuran data cadangan terlalu besar (>850KB). Gunakan ekspor file JSON lokal.'
+      };
+    }
     const payload = {
       id,
       createdAt: new Date().toISOString(),
@@ -1494,7 +1620,7 @@ export const saveBackupSnapshotToFirebase = async (
         leaves: Array.isArray(pkg.leaves) ? pkg.leaves.length : 0,
         logbooks: Array.isArray(pkg.logbooks) ? pkg.logbooks.length : 0
       },
-      dataJson: JSON.stringify(pkg)
+      dataJson
     };
     await setDoc(doc(db, 'ppnpn_backups', id), payload);
     return { success: true, id };
@@ -1506,7 +1632,7 @@ export const saveBackupSnapshotToFirebase = async (
 
 export const getBackupSnapshotsFromFirebase = async (): Promise<CloudSnapshotMeta[]> => {
   try {
-    const snap = await getDocs(collection(db, 'ppnpn_backups'));
+    const snap = await getDocs(query(collection(db, 'ppnpn_backups'), limit(10)));
     if (snap.empty) return [];
     const list: CloudSnapshotMeta[] = snap.docs.map(d => {
       const data = d.data();
